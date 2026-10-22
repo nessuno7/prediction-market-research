@@ -1,0 +1,11 @@
+
+STRATEGY_PLAN.md
+.env
+data/
+CLAUDE.md
+CPP_BACKTESTER_PLAN.md
+*.pem
+*.key
+__pycache__/
+*.pyc
+.pytest_cache/
