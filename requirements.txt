@@ -1,0 +1,13 @@
+numpy
+pandas
+pyarrow
+scipy
+matplotlib
+pytest
+pyyaml
+duckdb
+# used by record_live.py
+requests
+websockets
+pycryptodome
+python-dotenv

@@ -1,0 +1,72 @@
+# All tunables for kbt. Loaded by kbt/config.py into frozen dataclasses.
+# Relative paths are resolved against the repo root.
+
+paths:
+  raw_dir: data/live            # recorder output, one folder per UTC day
+  parquet_dir: data/parquet     # converted data (Phase 1.1)
+  hist_dir: data/hist           # long coarse history (Phase 1.4)
+  paper_dir: data/paper         # paper-trading logs (Phase 7)
+  reports_dir: reports
+
+market:
+  series: KXBTC15M
+  rest_base: https://api.elections.kalshi.com/trade-api/v2
+  demo_rest_base: https://demo-api.kalshi.co/trade-api/v2
+  window_s: 60                  # settlement averages the 1-s BRTI ticks in (T-60, T]
+  tick_size: 0.01               # verify from the market endpoint in Phase 1
+
+clock:
+  offset_window_s: 60           # rolling-median window for local clock offset
+  brti_stale_ms: 2000           # BRTI older than this = stale
+
+model:
+  sigma_settle: 0.35            # $ std of (streamed settle_avg - expiration_value)
+  drift: 0.0
+  cdf: normal                   # normal | t
+  nu: null                      # Student-t dof when cdf == t
+  implied:
+    min_abs_z: 0.25             # |Phi^-1(p)| below this -> sigma not identified
+    p_min: 0.03
+    p_max: 0.97
+    max_spread: 0.04
+
+vol:
+  ewma_half_lives_min: [2, 5, 15, 60]
+  constant_lookback_h: 24
+  seasonality_days: 14
+  implied_window_s: 45
+  checkpoints_s: [600, 300, 120, 60]
+
+fees:
+  taker_rate: 0.07
+  maker_rate: 0.0175
+  multiplier_taker: 1.0
+  multiplier_maker: 1.0
+  rounding: 0.01                # fee rounding granularity in $ (0.01 or 0.0001); confirm in Phase 8
+  maker_pays: false             # true if series fee_type == quadratic_with_maker_fees
+
+backtest:
+  latency_ms: 150               # compute + order RTT extra on top of measured feed latency
+  latency_stress_ms: [50, 300, 600]
+  fill_haircut: 0.5
+  book_resample_ms: 100
+
+strategy:
+  tau_min_s: 20
+  tau_max_s: 840
+  max_spread: 0.04
+  theta0: 0.01
+  k_sigma: 1.0
+  base_size: 10
+  kelly_frac: 0.0               # 0 disables Kelly sizing; must be <= 0.1
+  max_pos_per_market: 100
+  cooldown_ms: 2000
+  max_orders_per_market: 20
+
+risk:
+  max_contracts_per_order: 5
+  max_position_per_market: 25
+  max_open_markets: 2
+  max_daily_loss: 50.0
+  max_orders_per_minute: 20
+  reconcile_s: 30
