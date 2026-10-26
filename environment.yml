@@ -1,0 +1,21 @@
+# Research env for kbt. The recorder keeps running on the base env, untouched.
+#   conda env create -f environment.yml
+#   conda activate kbt
+name: kbt
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - numpy=2.2.6
+  - pandas=2.3.3
+  - pyarrow=25.0.0
+  - scipy=1.15.2
+  - matplotlib=3.10.9
+  - pytest=9.1.1
+  - pyyaml=6.0.3
+  - python-duckdb=1.5.5
+  # used by record_live.py (kbt.auth imports it)
+  - requests
+  - websockets=16.1.1
+  - pycryptodome
+  - python-dotenv

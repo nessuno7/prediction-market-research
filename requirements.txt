@@ -1,13 +1,14 @@
-numpy
-pandas
-pyarrow
-scipy
-matplotlib
-pytest
-pyyaml
-duckdb
+# pip equivalent of environment.yml (preferred: conda env create -f environment.yml)
+numpy==2.2.6
+pandas==2.3.3
+pyarrow==25.0.0
+scipy==1.15.2
+matplotlib==3.10.9
+pytest==9.1.1
+pyyaml==6.0.3
+duckdb==1.5.5
 # used by record_live.py
 requests
-websockets
+websockets==16.1.1
 pycryptodome
 python-dotenv
