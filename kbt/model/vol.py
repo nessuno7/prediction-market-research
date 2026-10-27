@@ -226,6 +226,7 @@ class Forecaster:
     """fit(train_rows) -> self; forecast(rows) -> sigma per sqrt(s). Stateless ones ignore fit."""
     name = "base"
     needs_fit = False
+    uses_market = False         # True if it reads market quotes (then it can't be the model in "model vs market")
 
     def __init__(self, h):
         self.h = h
@@ -259,7 +260,7 @@ class EWMA(Forecaster):
 
     def __init__(self, h, half_life_min, season=None, season_days=14):
         super().__init__(h)
-        self.name = f"ewma{half_life_min:g}" + {None: "", "all": "×season", "daytype": "×season_wk"}[season]
+        self.name = f"ewma{half_life_min:g}" + {None: "", "all": "*season", "daytype": "*season_wk"}[season]
         lam = 0.5 ** (1.0 / half_life_min)
         self.f = None
         x = h.mvar
@@ -326,6 +327,7 @@ class HAR(Forecaster):
 
 class Implied(Forecaster):
     """Market-implied sigma (`sigma_imp` column); falls back to `fallback` where it is NaN."""
+    uses_market = True
 
     def __init__(self, h, fallback):
         super().__init__(h)
@@ -345,6 +347,7 @@ class Implied(Forecaster):
 class Blend(Forecaster):
     """log RV = a + b log base^2 + c log imp^2 per tau where sigma_imp exists; else the base forecast."""
     needs_fit = True
+    uses_market = True
 
     def __init__(self, h, base):
         super().__init__(h)

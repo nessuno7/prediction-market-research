@@ -114,7 +114,7 @@ def test_seasonal_ewma_beats_plain_on_seasonal_data():
     q = {}
     for f in (vol.EWMA(h, 60), vol.EWMA(h, 60, season="all")):
         q[f.name] = vol.qlike(rows.rv, f.forecast(rows) ** 2).mean()
-    assert q["ewma60×season"] < q["ewma60"]
+    assert q["ewma60*season"] < q["ewma60"]
 
 
 def test_har_fits_and_forecasts():
@@ -141,3 +141,28 @@ def test_qlike():
     assert vol.qlike(1.0, 2.0) > 0 and vol.qlike(2.0, 1.0) > 0
     # under-forecasting is punished more than over-forecasting by the same factor
     assert vol.qlike(2.0, 1.0) > vol.qlike(1.0, 2.0)
+
+
+def test_rolling_origin_fits_only_on_earlier_days():
+    from types import SimpleNamespace
+    from kbt.model.vol_eval import run_forecasts
+
+    h = synthetic(days=6)
+    rows = rows_for(h, first_day=1)
+    rows["rv"], *_ = vol.realized_target(h, rows.t_s, rows.close_s)
+    rows["day"] = h.day_of(rows.t_s)
+
+    class Spy(vol.Forecaster):
+        name, needs_fit = "spy", True
+
+        def fit(self, train):
+            self.max_day = int(train.day.max()) if len(train) else -1
+            return self
+
+        def forecast(self, rows):
+            assert rows.day.min() > self.max_day
+            return np.full(len(rows), SIG)
+
+    cfg = SimpleNamespace(vol=SimpleNamespace(warmup_days=2))
+    F, R = run_forecasts([Spy(h)], rows, cfg, log=lambda *a: None)
+    assert R.day.min() == rows.day.min() + 2 and np.all(F["spy"] == SIG)

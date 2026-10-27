@@ -58,10 +58,10 @@ vol:
   seasonality_days: 14          # trailing days (of the same weekday/weekend type when split) per profile
   implied_window_s: 45
   checkpoints_s: [600, 300, 120, 60]
-  har_windows_min: [5, 30, 240] # HAR regressors: realized variance over these trailing windows
+  har_windows_min: [1, 5, 30, 240] # HAR regressors: realized variance over these trailing windows
   warmup_days: 30               # history days used only to warm up EWMA/seasonality/HAR before scoring
   min_target_coverage: 0.95     # drop checkpoints whose realized-variance window misses more returns
-  default: null                 # chosen forecaster name, set from reports/phase3/vol_forecast.md
+  default: HAR+season_wk        # chosen in reports/phase3/vol_forecast.md (best BRTI-only by OOS QLIKE)
 
 research:
   # First day of the untouched holdout (Phase 4: last 25 % of days). Fixed here so it does not move as
