@@ -2,7 +2,7 @@
 
     from kbt.config import load_config
     cfg = load_config()            # repo-root config.yaml
-    cfg.model.sigma_settle         # 0.35
+    cfg.model.sigma_settle         # 0.005
     cfg.paths.parquet_dir          # absolute Path
 
 Unknown or missing keys raise ConfigError, so a typo in config.yaml fails loudly

@@ -39,7 +39,10 @@ clock:
   brti_stale_ms: 2000           # BRTI older than this = stale
 
 model:
-  sigma_settle: 0.35            # $ std of (streamed settle_avg - expiration_value)
+  # $ std of settlement noise left after computing the official window from 1-s ticks. Phase 1 reproduced
+  # expiration_value to the cent (165/165 recorded), so only cent rounding remains (uniform +-0.005: std 0.003).
+  # The plan's 0.35 was the T-59..T vs T-60..T-1 window offset, now removed.
+  sigma_settle: 0.005
   drift: 0.0
   cdf: normal                   # normal | t
   nu: null                      # Student-t dof when cdf == t
