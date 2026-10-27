@@ -128,13 +128,29 @@ def build(cfg=None):
     sc = cfg.paths.hist_dir / "settle_check.parquet"
     if sc.exists():
         s = pd.read_parquet(sc)
-        f = s[s["cf_n"] == cfg.market.window_s]
+        f = s[s["cf_n"] == cfg.market.window_s].copy()
+        cents = f["cf_mean"] * 100
+        f["tie"] = (cents - np.floor(cents) - 0.5).abs() < 1e-6
+        f["period"] = np.where(pd.to_datetime(f["close_ms"], unit="ms") < "2026-09-01", "before 2026-09", "from 2026-09")
         L += ["", "### Settlement check", "",
-              f"Recomputed from historical CF ticks for {len(f):,} markets with all {cfg.market.window_s} ticks:", "",
-              "| window (CF source time) | rounding | exact to the cent |", "|---|---|---|",
-              f"| T−60 … T−1 (official) | half up | **{(f['diff_round'].abs() < 0.005).mean():.2%}** |"]
+              f"Official rule (mean of the 1 s CF ticks T−60 … T−1, rounded half up to the cent) recomputed from "
+              f"historical CF ticks for {len(f):,} markets with all {cfg.market.window_s} ticks:", "",
+              "| period | markets | exact to the cent | within 1 cent | half-cent ties | ties exact |",
+              "|---|---|---|---|---|---|"]
+        for per, g in list(f.groupby("period")) + [("all", f)]:
+            t = g[g["tie"]]
+            L.append(f"| {per} | {len(g):,} | {(g['diff_round'].abs() < 0.005).mean():.2%} | "
+                     f"{(g['diff_round'].abs() < 0.015).mean():.2%} | {len(t)} | "
+                     f"{(t['diff_round'].abs() < 0.005).mean():.0%} |")
+        big = f[f["diff_round"].abs() >= 0.015]
+        L += ["", "Ties land on either side about half the time before September 2026 whatever the rounding rule, "
+              "so the older CF history appears to carry less precision than Kalshi used; from September 2026 "
+              f"half up matches every tie. Misses larger than 1 cent: {len(big)} "
+              f"({', '.join(f'{r.ticker} {r.diff_round:+.2f}' for r in big.itertuples())})."]
         if "result_ok" in f:
-            L += ["", f"`result == (mean ≥ floor_strike)`: {f['result_ok'].mean():.2%}.", ""]
+            ro = f["result_ok"].dropna().astype(bool)
+            L += ["", f"`result == (mean ≥ floor_strike)`: {ro.mean():.3%} of {len(ro):,} markets with a strike "
+                  f"(misses: {', '.join(f.loc[ro.index[~ro], 'ticker']) or 'none'}).", ""]
     if len(b):
         fig, ax = plt.subplots(figsize=(10, 3))
         x = pd.to_datetime(b["day"])

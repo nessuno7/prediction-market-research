@@ -422,11 +422,14 @@ def settle_check(cfg, log=print):
     res["diff"] = res["cf_mean"] - res["expiration_value"]
     res["settle_official"] = round_half_up_cents(res["cf_mean"])
     res["diff_round"] = res["settle_official"] - res["expiration_value"]
-    res["result_ok"] = (res["cf_mean"] >= res["floor_strike"]) == (res["result"] == "yes")
+    # NA where the market has no floor_strike (nothing to compare against)
+    ok = (res["cf_mean"] >= res["floor_strike"]) == (res["result"] == "yes")
+    res["result_ok"] = ok.astype("boolean").mask(res["floor_strike"].isna())
     res.to_parquet(cfg.paths.hist_dir / "settle_check.parquet", index=False)
     full = res[res.cf_n == cfg.market.window_s]
     log(f"[settle] {len(res)} markets, {len(full)} with all {cfg.market.window_s} ticks; "
         f"exact to the cent: {(full.diff_round.abs() < 0.005).mean():.4f}; "
+        f"within 1 cent: {(full.diff_round.abs() < 0.015).mean():.4f}; "
         f"result == (mean >= strike): {full.result_ok.mean():.4f}")
     return res
 

@@ -7,6 +7,8 @@ channels:
 dependencies:
   - python=3.10
   - numpy=2.2.6
+  # MKL BLAS crashes silently (0xc06d007f) on any matrix product in this env
+  - libblas=*=*openblas
   - pandas=2.3.3
   - pyarrow=25.0.0
   - scipy=1.15.2
