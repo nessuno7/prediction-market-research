@@ -88,6 +88,15 @@ class Vol:
     seasonality_days: int
     implied_window_s: float
     checkpoints_s: Tuple[int, ...]
+    har_windows_min: Tuple[int, ...]
+    warmup_days: int
+    min_target_coverage: float
+    default: Optional[str]
+
+
+@dataclass(frozen=True)
+class Research:
+    holdout_start: str
 
 
 @dataclass(frozen=True)
@@ -141,6 +150,7 @@ class Config:
     clock: Clock
     model: Model
     vol: Vol
+    research: Research
     fees: Fees
     backtest: Backtest
     strategy: Strategy

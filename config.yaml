@@ -55,9 +55,18 @@ model:
 vol:
   ewma_half_lives_min: [2, 5, 15, 60]
   constant_lookback_h: 24
-  seasonality_days: 14
+  seasonality_days: 14          # trailing days (of the same weekday/weekend type when split) per profile
   implied_window_s: 45
   checkpoints_s: [600, 300, 120, 60]
+  har_windows_min: [5, 30, 240] # HAR regressors: realized variance over these trailing windows
+  warmup_days: 30               # history days used only to warm up EWMA/seasonality/HAR before scoring
+  min_target_coverage: 0.95     # drop checkpoints whose realized-variance window misses more returns
+  default: null                 # chosen forecaster name, set from reports/phase3/vol_forecast.md
+
+research:
+  # First day of the untouched holdout (Phase 4: last 25 % of days). Fixed here so it does not move as
+  # history grows: 75 % of the 321 history days 2025-12-10 .. 2026-10-26. Phases 3-6 tune only before it.
+  holdout_start: "2026-08-08"
 
 fees:
   taker_rate: 0.07
