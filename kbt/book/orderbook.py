@@ -43,6 +43,7 @@ KIND_DELTA, KIND_SNAP, KIND_SNAP_EMPTY, KIND_ADD, KIND_UNSUB = 0, 1, 2, 3, 4
 KINDS = {"delta": KIND_DELTA, "snapshot": KIND_SNAP, "snapshot_empty": KIND_SNAP_EMPTY}
 QTY_EPS = 1e-6
 MAX_SID = 1 << 16
+ACK_WINDOW_MS = 10_000
 
 
 def ticker_close_ms(ticker: str) -> Optional[int]:
@@ -171,10 +172,17 @@ class OrderBook:
 # ---------------------------------------------------------------- numba replay
 
 @njit(cache=True)
-def _has_ack(ack_keys, sid, seq):
+def _has_ack(acks, sid, seq, t):
+    """acks = [sorted keys (sid << 40 | seq) ..., their times ...]. sid seq numbers restart on
+    every connection, so an ack only counts if it is within ACK_WINDOW_MS of the message."""
+    n = len(acks) // 2
     key = sid * (1 << 40) + seq
-    i = np.searchsorted(ack_keys, key)
-    return i < len(ack_keys) and ack_keys[i] == key
+    i = np.searchsorted(acks[:n], key)
+    while i < n and acks[i] == key:
+        if abs(acks[n + i] - t) <= ACK_WINDOW_MS:
+            return True
+        i += 1
+    return False
 
 
 @njit(cache=True)
@@ -308,7 +316,7 @@ def _replay(t, tid, kind, side, pidx, qty, sid, seq, open_ms,
             prev = last_seq[s]
             if prev >= 0:
                 exp = prev + 1
-                while _has_ack(ack_keys, s, exp):
+                while _has_ack(ack_keys, s, exp, ti):
                     exp += 1
                 if seq[i] != exp:
                     sc[8] += 1
@@ -405,7 +413,10 @@ def _control_events(ctl: pd.DataFrame, book_sids, tick_index):
     """Control rows -> (t, tid, kind, sid) arrays plus the sorted ack-seq keys."""
     ctl = ctl.dropna(subset=["sid"])
     acks = ctl[ctl["type"].isin(["ok", "unsubscribed"]) & ctl["seq"].notna()]
-    ack_keys = np.sort((acks["sid"].astype("int64") * (1 << 40) + acks["seq"].astype("int64")).to_numpy())
+    keys = (acks["sid"].astype("int64") * (1 << 40) + acks["seq"].astype("int64")).to_numpy(dtype=np.int64)
+    times = acks["sending_ts_ms"].fillna(acks["recv_ts_ms"]).astype("int64").to_numpy(dtype=np.int64)
+    order = np.argsort(keys, kind="stable")
+    ack_keys = np.concatenate([keys[order], times[order]]).astype(np.int64)
     ev = []
     for row in ctl.itertuples(index=False):
         sid = int(row.sid)

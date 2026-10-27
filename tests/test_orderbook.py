@@ -179,11 +179,38 @@ def test_ack_consumed_seq_is_not_a_gap(cfg):
     assert top["valid"].all()
 
 
+def test_ack_from_another_connection_does_not_mask_seq(cfg):
+    # seqs restart on every connection: an ack for (sid 3, seq 3) hours later must not make
+    # the consecutive delta seq 3 here look like a gap
+    t = OPEN_A + 5000
+    rows = [(t, A, "snapshot", "yes", 0.4, 10.0, 3, 1),
+            (t + 100, A, "delta", "yes", 0.41, 5.0, 3, 2),
+            (t + 200, A, "delta", "yes", 0.42, 5.0, 3, 3)]
+    ctl = [(t + 3_600_000, t + 3_600_000, "ok", 4, 3, 3, f"{A},{B}", "")]
+    write_day(cfg, DAY, rows, control=ctl)
+    top, _, _, stats = replay_day(DAY, cfg)
+    assert stats["seq_gaps"] == 0 and top["valid"].all()
+
+
+def test_closing_market_snapshot_empty_mid_stream(cfg):
+    t = OPEN_A + 5000
+    rows = [(t, A, "snapshot", "yes", 0.4, 10.0, 3, 1),
+            (t + 100, A, "delta", "yes", 0.41, 5.0, 3, 2),
+            (t + 200, A, "snapshot_empty", None, None, None, 3, 3),  # in-sequence reset
+            (t + 300, A, "delta", "no", 0.5, 4.0, 3, 4)]
+    write_day(cfg, DAY, rows)
+    top, _, _, stats = replay_day(DAY, cfg)
+    assert stats["seq_gaps"] == 0 and stats["new_connections"] == 0
+    last = top.iloc[-1]
+    assert last["valid"] and np.isnan(last["bid_px_1"]) and last["ask_px_1"] == pytest.approx(0.5)
+
+
 def test_merged_market_syncs_empty_only_before_open(cfg):
     t = OPEN_B - 60_000
     rows = [(t, A, "snapshot", "yes", 0.4, 10.0, 3, 1),
-            (OPEN_B + 20, B, "delta", "yes", 0.30, 7.0, 3, 3),
-            (OPEN_B + 40, B, "delta", "no", 0.60, 9.0, 3, 4)]
+            (t + 600, A, "delta", "yes", 0.41, 1.0, 3, 3),  # seq 2 is the ack
+            (OPEN_B + 20, B, "delta", "yes", 0.30, 7.0, 3, 4),
+            (OPEN_B + 40, B, "delta", "no", 0.60, 9.0, 3, 5)]
     ctl = [(t + 500, t + 500, "ok", 4, 3, 2, f"{A},{B}", ""),
            (t + 500, t + 500, "ok", 4, 4, 77, f"{A},{B}", "")]  # trade-channel sid: ignored
     write_day(cfg, DAY, rows, control=ctl)
