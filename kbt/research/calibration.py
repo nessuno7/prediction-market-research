@@ -21,6 +21,8 @@ from kbt.config import load_config
 from kbt.research import stats
 from kbt.research.common import (BLUE, GRID, INK, MUTED, ORANGE, bucket_labels, md_table, out_dir, plt_setup,
                                  quoted, tau_bucket, write_section)
+from kbt.model.pricing import fair_yes, model_kwargs
+from kbt.research.common import read_summary
 from kbt.research.panel import hist_panel, rec_panel
 
 
@@ -44,6 +46,23 @@ def _scores(D, cols, nb):
             r[f"_lo {name}"], r[f"_hi {name}"] = lo, hi
         rows.append(r)
     return pd.DataFrame(rows).set_index("bucket")
+
+
+def add_t_model(D, cfg, nus):
+    """p_model_t: fair_yes with the Student-t CDF, nu from R8 (fitted on the first half of history) at the
+    nearest R8 tau."""
+    keys = np.array(sorted(nus))
+    nu = np.array([nus[k] for k in keys])[np.abs(D.tau_s.to_numpy()[:, None] - keys[None, :]).argmin(axis=1)]
+    kw = model_kwargs(cfg)
+    kw.pop("cdf"), kw.pop("nu")
+    p = np.full(len(D), np.nan)
+    for v in np.unique(nu):
+        s = nu == v
+        S = D[s]
+        p[s] = fair_yes(S.S.to_numpy(), S.strike.to_numpy(), S.t_ms.to_numpy(), S.close_ms.to_numpy(),
+                        S.sigma_hat.to_numpy(), S.ssum.to_numpy(), S.n_obs.to_numpy(), cdf="t", nu=v, **kw)
+    D["p_model_t"] = p
+    return D
 
 
 def _logit_table(D):
@@ -99,6 +118,16 @@ def run(cfg=None, log=print):
 
     sh = _scores(H, {"mid": "mid", "model": "p_model", "model, S at t-1s": "p_model_lag1"}, nb)
     sr = _scores(R, {"mid": "mid", "model": "p_model", "microprice": "micro"}, nb)
+    r8 = read_summary(cfg, "r8")
+    st = srt = None
+    if r8:
+        nus = {int(k): v for k, v in r8["nu_first_half"].items()}
+        days = np.sort(H.date.unique())
+        cut = days[len(days) // 2]
+        H2 = add_t_model(H[H.date >= cut].copy(), cfg, nus)
+        st = _scores(H2, {"mid": "mid", "model": "p_model", "model t-tails": "p_model_t"}, nb)
+        R = add_t_model(R, cfg, nus)
+        srt = _scores(R, {"mid": "mid", "model": "p_model", "model t-tails": "p_model_t"}, nb)
     lh, lr = _logit_table(H), _logit_table(R)
     oos_h, oos_r = _blend_oos(H, nb), _blend_oos(R, nb)
     oos_h_lag = _blend_oos(H, nb, "p_model_lag1")
@@ -134,6 +163,12 @@ def run(cfg=None, log=print):
     L += ["", f"### Recorded ticks: {R.ticker.nunique()} usable markets on train days {sorted(R.day.unique())}, "
           "1 s sampling, book as of t", ""]
     L += md_table(show_r, fm)
+    if st is not None:
+        L += ["", f"### Fat-tailed model (R8): Student-t CDF, ν per τ fitted on history days before {cut}", "",
+              f"History, days {cut} … {days[-1]} only (out of sample for ν):", ""]
+        L += md_table(st[[c for c in st.columns if not c.startswith("_")]], fm)
+        L += ["", "Recorded ticks (all after the ν fit):", ""]
+        L += md_table(srt[[c for c in srt.columns if not c.startswith("_")]], fm)
     L += ["", "## R3: does the model add information to the market price?", "",
           "logit P(y) = c + a·logit(mid) + b·logit(p_model), market-clustered SEs. A significantly positive b "
           "means the model carries information the price lacks.", "", "History:", ""]
@@ -152,6 +187,10 @@ def run(cfg=None, log=print):
                  f"[{o['lo']:+.4f}, {o['hi']:+.4f}] | {o['dLL_recal_mid']:+.4f} | "
                  f"[{o['lo_recal_mid']:+.4f}, {o['hi_recal_mid']:+.4f}] |")
     summary = {
+        "hist_t_all": None if st is None else {k: st.loc["all", k] for k in st.columns
+                                               if not isinstance(st.loc["all", k], str)},
+        "rec_t_all": None if srt is None else {k: srt.loc["all", k] for k in srt.columns
+                                              if not isinstance(srt.loc["all", k], str)},
         "hist_all": {k: sh.loc["all", k] for k in sh.columns if not isinstance(sh.loc["all", k], str)},
         "rec_all": {k: sr.loc["all", k] for k in sr.columns if not isinstance(sr.loc["all", k], str)},
         "hist_b_t": float(lh.loc["all", "t(b)"]), "rec_b_t": float(lr.loc["all", "t(b)"]),
