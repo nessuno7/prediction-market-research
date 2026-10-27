@@ -367,10 +367,11 @@ def load_hist_brti(start_ms, end_ms, cfg=None):
 
 # ---------------------------------------------------------------- settlement check
 
-def settle_values(ticks: pd.DataFrame, close_ms: np.ndarray, window_s=60):
-    """Mean of the 1-s ticks at T-59 s .. T (the window (T-60, T]) and how many were found."""
+def settle_values(ticks: pd.DataFrame, close_ms: np.ndarray, window_s=60, end_offset_s=-1):
+    """Mean of the `window_s` one-second ticks ending at T + end_offset_s (default T-60 .. T-1,
+    the official rule, see config.yaml) and how many of them were found."""
     one = ticks[ticks["ts_ms"] % 1000 == 0].drop_duplicates("ts_ms").set_index("ts_ms")["value"]
-    offs = np.arange(-(window_s - 1), 1) * 1000
+    offs = (np.arange(-(window_s - 1), 1) + end_offset_s) * 1000
     grid = np.asarray(close_ms, dtype="int64")[:, None] + offs[None, :]
     vals = one.reindex(grid.ravel()).to_numpy().reshape(grid.shape)
     n = np.isfinite(vals).sum(axis=1)
@@ -390,6 +391,11 @@ class warnings_off:
         return self._w.__exit__(*a)
 
 
+def round_half_up_cents(x):
+    """Kalshi rounds the settlement average half up to the cent (numpy rounds half to even)."""
+    return np.floor(np.asarray(x, dtype="float64") * 100 + 0.5 + 1e-7) / 100
+
+
 def settle_check(cfg, log=print):
     """Recompute each market's settlement from historical CF ticks and compare with expiration_value."""
     mk = pd.read_parquet(cfg.paths.hist_dir / "markets.parquet")
@@ -400,18 +406,22 @@ def settle_check(cfg, log=print):
     out = []
     for day, g in mk.groupby("day"):
         ticks = load_hist_brti(int(g.close_ms.min()) - 61_000, int(g.close_ms.max()), cfg)
-        mean, n = settle_values(ticks, g["close_ms"].to_numpy(dtype="int64"), cfg.market.window_s)
+        mean, n = settle_values(ticks, g["close_ms"].to_numpy(dtype="int64"), cfg.market.window_s,
+                                cfg.market.settle_end_offset_s)
         out.append(g.assign(cf_mean=mean, cf_n=n))
     if not out:
         log("[settle] no overlap between markets and downloaded BRTI")
         return pd.DataFrame()
     res = pd.concat(out, ignore_index=True)
     res["diff"] = res["cf_mean"] - res["expiration_value"]
-    res["diff_round"] = np.round(res["cf_mean"], 2) - res["expiration_value"]
+    res["settle_official"] = round_half_up_cents(res["cf_mean"])
+    res["diff_round"] = res["settle_official"] - res["expiration_value"]
+    res["result_ok"] = (res["cf_mean"] >= res["floor_strike"]) == (res["result"] == "yes")
     res.to_parquet(cfg.paths.hist_dir / "settle_check.parquet", index=False)
     full = res[res.cf_n == cfg.market.window_s]
     log(f"[settle] {len(res)} markets, {len(full)} with all {cfg.market.window_s} ticks; "
-        f"|round(mean,2) - expiration_value| < 0.005: {(full.diff_round.abs() < 0.005).mean():.4f}")
+        f"exact to the cent: {(full.diff_round.abs() < 0.005).mean():.4f}; "
+        f"result == (mean >= strike): {full.result_ok.mean():.4f}")
     return res
 
 

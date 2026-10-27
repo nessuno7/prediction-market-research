@@ -21,6 +21,7 @@ import pandas as pd
 
 from kbt.book.orderbook import ticker_close_ms
 from kbt.config import load_config
+from kbt.io.hist_fetch import round_half_up_cents, settle_values
 from kbt.io.load import day_dir, days, load_day
 
 GRID_MS = 100
@@ -99,6 +100,10 @@ def market_quality(day, cfg=None):
     fin = fin.assign(close_ms=fin["settle_window_end_ms"].astype("int64")).drop_duplicates("close_ms", keep="last")
     settle_avg = fin.set_index("close_ms")["settle_avg"]
 
+    off_mean, off_n = settle_values(b1[["ts_ms", "value"]], mk["close_ms"].to_numpy(dtype="int64"),
+                                    cfg.market.window_s, cfg.market.settle_end_offset_s)
+    official = dict(zip(mk["ticker"], np.where(off_n == cfg.market.window_s, round_half_up_cents(off_mean), np.nan)))
+
     hist_mk = (pd.read_parquet(cfg.paths.hist_dir / "markets.parquet")
                if (cfg.paths.hist_dir / "markets.parquet").exists() else mk)
     chain = strike_chain(pd.concat([hist_mk, mk]).drop_duplicates("ticker"), mk["ticker"])
@@ -128,6 +133,7 @@ def market_quality(day, cfg=None):
             "floor_strike": m.floor_strike, "expiration_value": m.expiration_value, "result": m.result,
             "strike_chain_ok": chain.get(m.ticker, np.nan),
             "settle_avg_final": sa, "settle_avg_diff": sa - m.expiration_value,
+            "stream_official": official[m.ticker], "stream_official_diff": official[m.ticker] - m.expiration_value,
             "cf_mean": cf_mean.get(m.ticker, np.nan),
         })
         iv = _intervals(grid, ~book_ok, GRID_MS)
@@ -162,6 +168,7 @@ def write_day_report(day, q, extra, cfg):
     man = json.loads((d / "_manifest.json").read_text())
     lo, hi = extra["span"]
     sd = q["settle_avg_diff"].dropna()
+    so = q["stream_official_diff"].dropna()
     ch = q["strike_chain_ok"].dropna()
 
     L = [f"# Data quality {day}", "",
@@ -181,7 +188,9 @@ def write_day_report(day, q, extra, cfg):
          f"of {stats.get('checks_valid', 0):,} |",
          f"| strike chain `floor_strike[i] == expiration_value[i-1]` | {int(ch.sum())}/{len(ch)} |",
          f"| final streamed `settle_avg` − `expiration_value`: n / mean / std / max abs | {len(sd)} / {sd.mean():.3f} / "
-         f"{sd.std():.3f} / {sd.abs().max():.3f} |"]
+         f"{sd.std():.3f} / {sd.abs().max():.3f} |",
+         f"| official rule from stream (1 s ticks T−60…T−1, half-up cents) == `expiration_value` | "
+         f"{int((so.abs() < 0.005).sum())}/{len(so)} |"]
     if off is not None:
         o = off["offset_ms"].dropna()
         L.append(f"| clock offset Kalshi − PC (ms): median / p5 / p95 | {o.median():.0f} / {o.quantile(.05):.0f} / "

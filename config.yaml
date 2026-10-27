@@ -12,7 +12,11 @@ market:
   series: KXBTC15M
   rest_base: https://api.elections.kalshi.com/trade-api/v2
   demo_rest_base: https://demo-api.kalshi.co/trade-api/v2
-  window_s: 60                  # settlement averages the 1-s BRTI ticks in (T-60, T]
+  window_s: 60                  # settlement averages 60 one-second BRTI ticks
+  # Official window ends settle_end_offset_s after close T: ticks stamped T-60 .. T-1 (source_ts_ms).
+  # Verified 2026-10-27: 164/165 recorded and 99% of historical markets match expiration_value to the
+  # cent. The streamed settle_avg uses T-59 .. T and is NOT the official value (std diff ~$0.39).
+  settle_end_offset_s: -1
   # GET /markets: price_level_structure = tapered_deci_cent (checked 2026-10-26):
   # 0.001 steps in [0, 0.10) and (0.90, 1], 0.01 steps in between. tick_size is the finest step.
   tick_size: 0.001

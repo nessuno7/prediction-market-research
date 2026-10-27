@@ -37,6 +37,7 @@ class Market:
     rest_base: str
     demo_rest_base: str
     window_s: int
+    settle_end_offset_s: int
     tick_size: float
     fee_type: str
 
