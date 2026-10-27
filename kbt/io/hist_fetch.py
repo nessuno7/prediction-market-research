@@ -59,7 +59,13 @@ class CF:
         for attempt in range(retries):
             self.pacer.wait()
             h = self._headers(self.key_id, self.key, "GET", CF_PATH)
-            r = self.s.get(self.host + CF_PATH, params=params, headers=h, timeout=30)
+            try:
+                r = self.s.get(self.host + CF_PATH, params=params, headers=h, timeout=30)
+            except requests.RequestException:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(2 ** attempt)
+                continue
             if r.status_code in (429, 503) and attempt < retries - 1:
                 time.sleep(2 ** attempt)
                 continue
