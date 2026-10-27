@@ -72,7 +72,7 @@ def md_table(df, fmt=None, index=True):
     cols = ([df.index.name or ""] if index else []) + list(df.columns)
     L = ["| " + " | ".join(str(c) for c in cols) + " |", "|" + "---|" * len(cols)]
     for idx, r in df.iterrows():
-        cells = [str(idx)] if index else []
+        cells = [(" · ".join(map(str, idx)) if isinstance(idx, tuple) else str(idx))] if index else []
         for c in df.columns:
             v = r[c]
             if isinstance(v, (float, np.floating)):
