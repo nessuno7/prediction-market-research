@@ -192,6 +192,18 @@ def test_ack_from_another_connection_does_not_mask_seq(cfg):
     assert stats["seq_gaps"] == 0 and top["valid"].all()
 
 
+@pytest.mark.parametrize("t_jump, gap", [(OPEN_A + 900_000 + 800, 0), (OPEN_A + 900_000 + 5_000, 1)])
+def test_unlogged_empty_snapshot_after_close(cfg, t_jump, gap):
+    # older recorder days: the closing market's empty snapshot is missing, one seq skipped
+    t = OPEN_A + 5000
+    rows = [(t, A, "snapshot", "yes", 0.4, 10.0, 3, 1),
+            (t_jump - 100, B, "delta", "yes", 0.41, 5.0, 3, 2),
+            (t_jump, B, "delta", "yes", 0.42, 5.0, 3, 4)]
+    write_day(cfg, DAY, rows)
+    _, _, _, stats = replay_day(DAY, cfg)
+    assert stats["seq_gaps"] == gap
+
+
 def test_closing_market_snapshot_empty_mid_stream(cfg):
     t = OPEN_A + 5000
     rows = [(t, A, "snapshot", "yes", 0.4, 10.0, 3, 1),

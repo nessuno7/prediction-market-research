@@ -141,10 +141,12 @@ def build_clock_day(day, cfg=None):
 
     hists = {}
     for col in ("offset_ms", "env_ms"):
-        h = {"book": LatencyHist(), "trades": LatencyHist(), "ticker": LatencyHist(), "brti_5hz": LatencyHist()}
-        for batch in pf.iter_batches(columns=["recv_ts_ms", "sending_ts_ms"], batch_size=2_000_000):
-            h["book"].add(latency_ms(batch.column("recv_ts_ms").to_numpy(),
-                                     batch.column("sending_ts_ms").to_numpy(), off, col))
+        h = {"book": LatencyHist(), "book_event": LatencyHist(), "trades": LatencyHist(), "ticker": LatencyHist(),
+             "brti_5hz": LatencyHist()}
+        for batch in pf.iter_batches(columns=["recv_ts_ms", "sending_ts_ms", "ts_ms"], batch_size=2_000_000):
+            r = batch.column("recv_ts_ms").to_numpy()
+            h["book"].add(latency_ms(r, batch.column("sending_ts_ms").to_numpy(), off, col))
+            h["book_event"].add(latency_ms(r, batch.column("ts_ms").to_numpy(), off, col))
         for name, tcol in (("trades", "ts_ms"), ("ticker", "ts_ms"), ("brti_5hz", "received_at")):
             df = load_day(day, name, columns=["recv_ts_ms", tcol], cfg=cfg).dropna()
             h[name].add(latency_ms(df["recv_ts_ms"].to_numpy(), df[tcol].to_numpy(), off, col))
@@ -182,7 +184,8 @@ def write_latency_report(results, cfg=None):
                      f"{o.min():.0f} | {o.max():.0f} | {g['env_ms'].median():.0f} |")
     lines += ["", "## One-way feed latency (ms)", "",
               "Latency = `recv_ts_ms + offset − exchange_ts`, exchange_ts = `sending_ts_ms` (book), `ts_ms` "
-              "(trades, ticker), `received_at` (BRTI 5 Hz).", "",
+              "(book_event: the delta's matching-engine time, which is the book clock in book_top; trades; "
+              "ticker), `received_at` (BRTI 5 Hz).", "",
               "- **vs BRTI path** (`offset_ms`): relative to BRTI delivery, which is ≈0 by construction.",
               "- **vs best case** (`env_ms`): excess over the fastest book message of the same minute. "
               "Lower bound on true latency, which also includes the unknown minimum network delay.", ""]

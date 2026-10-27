@@ -4,6 +4,12 @@ Kalshi lists bids only: a NO bid at p is a YES ask at 1 - p. Prices are kept as
 integer ticks (price / tick_size, tick 0.001 -> 0..1000) so levels never suffer
 float-key problems; quantities are float contracts (2 decimals in the feed).
 
+Book time is the delta's ts_ms (matching-engine event time), as a running max in
+stream order (0.01% of rows step back by <= 73 ms). Against the ticker channel at
+its ts_ms this agrees 99.9% of the time vs 98.4% using sending_ts_ms (2026-10-25).
+The state at event time t reaches us at sending_ts_ms + feed latency; the backtest
+latency model must add that (see reports/phase1/latency.md, feed `book_event`).
+
 Two implementations of the same rules:
   OrderBook      readable dict-based book for one ticker (tests, live code, walks)
   replay_day()   numba replay of a whole converted day -> book_top.parquet
@@ -17,8 +23,14 @@ Sync rules (validated against the recorded stream, see reports/phase1):
     the market's open, its book is empty at that moment, so the ack is a sync
     point (book reset to empty, valid). After open, the ticker stays invalid.
   * Order-book seq numbers are per sid. `ok` acks consume a seq on the sid, so the
-    seqs listed in control.parquet are skipped when checking continuity. Any other
-    jump invalidates every ticker on that sid until its next snapshot.
+    seqs listed in control.parquet (matched within ACK_WINDOW_MS, since seqs restart
+    on every connection) are skipped when checking continuity. Any other jump
+    invalidates every ticker on that sid until its next snapshot.
+  * Kalshi also sends in-sequence snapshots mid-stream: snapshot_empty for a market
+    merged before open, and snapshot_empty for a market just after it closes. They
+    reset that ticker like any snapshot. The recorder only logs empty snapshots since
+    2026-10-22; on older days each shows up as exactly one missing seq within
+    CLOSE_GRACE_MS after a quarter hour or right after a merge ack, which is accepted.
   * A seq-1 snapshot on a sid <= the largest sid seen means a new connection: all
     tickers not re-synced since are invalid.
   * `unsubscribed` for a sid invalidates its tickers.
@@ -44,6 +56,8 @@ KINDS = {"delta": KIND_DELTA, "snapshot": KIND_SNAP, "snapshot_empty": KIND_SNAP
 QTY_EPS = 1e-6
 MAX_SID = 1 << 16
 ACK_WINDOW_MS = 10_000
+QUARTER_MS = 900_000
+CLOSE_GRACE_MS = 2_500
 
 
 def ticker_close_ms(ticker: str) -> Optional[int]:
@@ -242,7 +256,7 @@ def _replay(t, tid, kind, side, pidx, qty, sid, seq, open_ms,
             q_t, q_tid, q_out, q_valid, final):
     """Replay one chunk of events. Scalar state in sc:
     0 cur_bin, 1 max_sid, 2 snap_sid, 3 snap_seq, 4 snap_tid, 5 q_pos, 6 n_out, 7 neg_events, 8 gaps,
-    9 reconnects, 10 implicit_syncs"""
+    9 reconnects, 10 implicit_syncs, 11 running max of event time (set by the caller)"""
     n = len(t)
     nt = book.shape[0]
     r = sc[6]
@@ -318,7 +332,10 @@ def _replay(t, tid, kind, side, pidx, qty, sid, seq, open_ms,
                 exp = prev + 1
                 while _has_ack(ack_keys, s, exp, ti):
                     exp += 1
-                if seq[i] != exp:
+                # one missing seq right after a close or a merge ack = unlogged empty snapshot
+                benign = seq[i] == exp + 1 and (ti % QUARTER_MS < CLOSE_GRACE_MS
+                                                or _has_ack(ack_keys, s, exp - 1, ti))
+                if seq[i] != exp and not benign:
                     sc[8] += 1
                     _invalidate_sid(s, sid_of, valid, changed)
             last_seq[s] = seq[i]
@@ -374,7 +391,7 @@ class ReplayState:
         self.changed = np.zeros(nt, dtype=np.bool_)
         self.nupd = np.zeros(nt, dtype=np.int64)
         self.last_seq = np.full(MAX_SID, -1, dtype=np.int64)
-        self.sc = np.zeros(11, dtype=np.int64)
+        self.sc = np.zeros(12, dtype=np.int64)
         self.sc[2] = self.sc[3] = self.sc[4] = -1
 
     def carry_from(self, prev: "ReplayState"):
@@ -479,13 +496,16 @@ def replay_day(day, cfg=None, prev_state: Optional[ReplayState] = None, queries:
     outs = []
     ci = 0
     batches = list(range(pf.num_row_groups))
-    reader = pf.iter_batches(columns=["sending_ts_ms", "ticker", "kind", "side", "price", "qty", "sid", "seq"],
+    reader = pf.iter_batches(columns=["ts_ms", "ticker", "kind", "side", "price", "qty", "sid", "seq"],
                              batch_size=batch_rows)
     nb = 0
     for batch in reader:
         df = batch.to_pandas()
         nb += 1
-        t = df["sending_ts_ms"].to_numpy(dtype=np.int64)
+        # book clock = delta ts_ms (matching-engine event time), made monotone in stream order;
+        # it matches the ticker channel far better than sending_ts_ms (see module doc)
+        t = np.maximum.accumulate(np.maximum(df["ts_ms"].to_numpy(dtype=np.int64), st.sc[11]))
+        st.sc[11] = t[-1]
         tid = df["ticker"].astype(str).map(tick_index).to_numpy(dtype=np.int64)
         kind = df["kind"].astype(str).map(KINDS).to_numpy(dtype=np.int64)
         side = (df["side"].astype(str) == "no").to_numpy(dtype=np.int64)
@@ -608,7 +628,11 @@ def book_ticker_agreement(checks: Optional[pd.DataFrame], tol=1e-9) -> dict:
     yes_ask equal the reconstructed best bid / ask at the message's ts_ms."""
     if checks is None or not len(checks):
         return {"checks": 0}
-    c = checks
+    # after close Kalshi clears the book (snapshot_empty) while the ticker repeats its last quote
+    close = checks["ticker"].astype(str).map(ticker_close_ms).astype("float64")
+    c = checks[(checks["ts_ms"] < close).to_numpy()]
+    if not len(c):
+        return {"checks": 0}
     v = c["book_valid"].to_numpy()
     tb = c["yes_bid"].to_numpy()
     ta = c["yes_ask"].to_numpy()
