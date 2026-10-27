@@ -31,13 +31,13 @@ def ann(var):
     return np.sqrt(np.asarray(var) * SEC_PER_YEAR) * 100
 
 
-def eval_rows(h, cfg, log=print):
+def eval_rows(h, cfg, log=print, taus=None):
     mk = pd.read_parquet(cfg.paths.hist_dir / "markets.parquet")
     mk = mk.dropna(subset=["close_ms", "floor_strike"])
     mk["close_s"] = (mk["close_ms"].astype("int64") // 1000).to_numpy()
     hold = int(pd.Timestamp(cfg.research.holdout_start, tz="UTC").timestamp())
     end = h.t0 + h.n_days * vol.DAY_S
-    taus = np.array(cfg.vol.checkpoints_s)
+    taus = np.array(taus if taus is not None else cfg.vol.checkpoints_s)
     mk = mk[(mk.close_s - taus.max() >= h.t0 + 60) & (mk.close_s < min(hold, end))]
     rows = pd.concat([pd.DataFrame({"ticker": mk.ticker.to_numpy(), "close_s": mk.close_s.to_numpy(),
                                     "strike": mk.floor_strike.to_numpy(), "tau_s": tau,
@@ -76,8 +76,9 @@ def add_implied(h, rows, cfg, log=print):
     rows["sigma_imp"] = sig
     rows["imp_reason"] = np.where(no_quote, "no_candle", np.array(REASONS)[why])
     rows["S"] = S
+    rows["n_obs"], rows["ssum"] = n_obs, ssum
     log(f"[eval] implied sigma valid for {np.isfinite(sig).mean():.1%} of checkpoints")
-    return rows.drop(columns=["yes_bid_close", "yes_ask_close"])
+    return rows.rename(columns={"yes_bid_close": "bid", "yes_ask_close": "ask"})
 
 
 def forecasters(h, cfg):

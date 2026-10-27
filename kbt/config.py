@@ -97,6 +97,10 @@ class Vol:
 @dataclass(frozen=True)
 class Research:
     holdout_start: str
+    recorded_holdout_frac: float
+    hist_taus_s: Tuple[int, ...]
+    rec_step_ms: int
+    bootstrap_n: int
 
 
 @dataclass(frozen=True)

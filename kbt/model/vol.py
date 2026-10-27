@@ -316,11 +316,16 @@ class HAR(Forecaster):
         return self
 
     def forecast(self, rows):
+        """Rows whose tau was not fitted use the coefficients of the nearest fitted tau."""
         X = self._X(rows)
         tau = rows["tau_s"].to_numpy()
         out = np.full(len(rows), np.nan)
+        if not self.coef:
+            return out
+        keys = np.array(sorted(self.coef))
+        near = keys[np.abs(tau[:, None] - keys[None, :]).argmin(axis=1)]
         for t, (b, s2) in self.coef.items():
-            sel = tau == t
+            sel = near == t
             out[sel] = np.exp(0.5 * (X[sel] @ b + 0.5 * s2))
         return out
 

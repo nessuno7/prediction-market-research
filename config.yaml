@@ -67,6 +67,14 @@ research:
   # First day of the untouched holdout (Phase 4: last 25 % of days). Fixed here so it does not move as
   # history grows: 75 % of the 321 history days 2025-12-10 .. 2026-10-26. Phases 3-6 tune only before it.
   holdout_start: "2026-08-08"
+  # Recorded tick days all fall after holdout_start; they get their own split: the last 25 % of recorded
+  # days (rounded up) are holdout. Used only by the tick-level questions (R6 lead-lag, R7 tradability).
+  recorded_holdout_frac: 0.25
+  # History panel checkpoints (s before close): every minute end the 1-min candles give quotes for, plus 30 s
+  # (inside the window, no candle; used for tails).
+  hist_taus_s: [840, 780, 720, 660, 600, 540, 480, 420, 360, 300, 240, 180, 120, 60, 30]
+  rec_step_ms: 1000             # recorded panel sampling step
+  bootstrap_n: 2000             # market-clustered bootstrap resamples
 
 fees:
   taker_rate: 0.07
