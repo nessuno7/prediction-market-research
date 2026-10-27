@@ -38,6 +38,15 @@ class Market:
     demo_rest_base: str
     window_s: int
     tick_size: float
+    fee_type: str
+
+
+@dataclass(frozen=True)
+class Data:
+    csv_chunk_rows: int
+    book_levels: int
+    book_stale_ms: int
+    usable_min_coverage: float
 
 
 @dataclass(frozen=True)
@@ -118,6 +127,7 @@ class Risk:
 class Config:
     paths: Paths
     market: Market
+    data: Data
     clock: Clock
     model: Model
     vol: Vol

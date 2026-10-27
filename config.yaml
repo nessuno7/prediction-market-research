@@ -13,7 +13,16 @@ market:
   rest_base: https://api.elections.kalshi.com/trade-api/v2
   demo_rest_base: https://demo-api.kalshi.co/trade-api/v2
   window_s: 60                  # settlement averages the 1-s BRTI ticks in (T-60, T]
-  tick_size: 0.01               # verify from the market endpoint in Phase 1
+  # GET /markets: price_level_structure = tapered_deci_cent (checked 2026-10-26):
+  # 0.001 steps in [0, 0.10) and (0.90, 1], 0.01 steps in between. tick_size is the finest step.
+  tick_size: 0.001
+  fee_type: quadratic           # GET /series/KXBTC15M (2026-10-26); fee_multiplier = 1
+
+data:
+  csv_chunk_rows: 2000000       # rows per chunk when converting orderbook.csv.gz
+  book_levels: 5                # levels per side stored in book_top.parquet
+  book_stale_ms: 2000           # BRTI 5hz silence longer than this = recorder outage
+  usable_min_coverage: 0.98     # market usable if valid book & fresh BRTI >= this share of its life
 
 clock:
   offset_window_s: 60           # rolling-median window for local clock offset
