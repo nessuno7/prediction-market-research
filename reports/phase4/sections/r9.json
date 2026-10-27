@@ -1,0 +1,17 @@
+{
+ "weeks": 30,
+ "weeks_model_better": 3,
+ "weeks_model_worse": 1,
+ "candidates": {
+  "all signals, S at t-1s, \u03b8 3\u00a2": {
+   "months": 8,
+   "months_ci_above_0": 2,
+   "months_mean_above_0": 4
+  },
+  "favourites > 0.7, S at t-1s, \u03b8 1\u00a2": {
+   "months": 8,
+   "months_ci_above_0": 3,
+   "months_mean_above_0": 8
+  }
+ }
+}
