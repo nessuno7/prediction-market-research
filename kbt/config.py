@@ -50,6 +50,14 @@ class Data:
 
 
 @dataclass(frozen=True)
+class Hist:
+    rest_rate: float
+    cf_rate: float
+    brti_start: Optional[str]
+    candle_part_markets: int
+
+
+@dataclass(frozen=True)
 class Clock:
     offset_window_s: int
     brti_stale_ms: int
@@ -128,6 +136,7 @@ class Config:
     paths: Paths
     market: Market
     data: Data
+    hist: Hist
     clock: Clock
     model: Model
     vol: Vol

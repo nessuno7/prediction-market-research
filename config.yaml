@@ -24,6 +24,12 @@ data:
   book_stale_ms: 2000           # BRTI 5hz silence longer than this = recorder outage
   usable_min_coverage: 0.98     # market usable if valid book & fresh BRTI >= this share of its life
 
+hist:
+  rest_rate: 8.0                # public REST requests/s (measured limit ~10)
+  cf_rate: 3.5                  # CF passthrough requests/s (50 read tokens each; Basic tier = 4/s)
+  brti_start: null              # first UTC day of BRTI backfill; null = first settled market
+  candle_part_markets: 500      # markets per candle parquet part (resume granularity)
+
 clock:
   offset_window_s: 60           # rolling-median window for local clock offset
   brti_stale_ms: 2000           # BRTI older than this = stale
