@@ -258,6 +258,8 @@ def main(argv=None):
     new = pd.concat(allq, ignore_index=True)
     if old is not None:
         new = pd.concat([old[~old["day"].isin(ds)], new], ignore_index=True)
+    # a market listed on two days (recording across midnight) keeps its better-covered row
+    new = new.sort_values("coverage", ascending=False).drop_duplicates("ticker")
     new.sort_values("open_ms").to_parquet(path, index=False)
     print(f"[quality] {int(new['usable'].sum())}/{len(new)} usable markets -> {path}")
     return 0
