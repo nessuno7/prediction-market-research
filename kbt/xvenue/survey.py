@@ -9,8 +9,11 @@ then groups pairs into families: the Polymarket series (e.g. "btc-up-or-down-15m
 other venue's series, else "one-off".
 
 Tiers (per pair):
-    A  same source, resolved automatically from a feed on both venues (no human in the loop)
-    B  same source / identical rules, but a person resolves it on at least one venue
+    A         same source, resolved automatically from a feed on both venues (no human in the loop)
+    A-sports  a sports/esports result with word-for-word identical rules on both venues: the outcome
+              is an objective fact and edge cases (postponement, overtime, DNP) are handled the same;
+              only a resolver error remains
+    B         same source, but the rules are worded differently or the outcome needs judgment
     C  sources, averaging or tie rules differ, or the windows/outcomes don't line up
     ?  links agree but the source couldn't be confirmed from the published data
 
@@ -29,6 +32,7 @@ import pandas as pd
 from kbt.xvenue import limitless, match, myriad, predictfun
 from kbt.xvenue.http import cfg
 
+TIER_ORDER = ["A", "A-sports", "B"]
 RECURRING = {"5m", "15m", "hourly", "4h", "daily", "weekly", "monthly"}
 
 
@@ -51,6 +55,11 @@ def resolver(m):
     return None
 
 
+def is_sports(pair):
+    tags = set(pair.pm.raw.get("_event_tags") or [])
+    return bool(tags & {"sports", "esports"}) or pair.pm.raw.get("sportsMarketType") is not None
+
+
 def is_automatic(label):
     return label is not None and (label.startswith("auto") or label == "uma (from feed)")
 
@@ -66,7 +75,11 @@ def tier(pair):
     if not same or (pair.relation != "equivalent" and not event_ok):
         return "?"
     auto = is_automatic(resolver(pair.pm)) and is_automatic(resolver(pair.other))
-    return "A" if auto else "B"
+    if auto:
+        return "A"
+    if c.get("rules_text") is True and is_sports(pair):
+        return "A-sports"
+    return "B"
 
 
 # ---------- families ----------
@@ -174,12 +187,12 @@ def targets(df):
         rec = g["recurrence"].dropna().iloc[0] if g["recurrence"].notna().any() else None
         if fam == "one-off" or (rec not in RECURRING and not fam.startswith(("limitless:", "predictfun:"))):
             continue
-        good = g[g["tier"].isin(["A", "B"])]
+        good = g[g["tier"].isin(TIER_ORDER)]
         if good.empty:
             continue
         out.append({
             "family": fam, "recurrence": rec,
-            "tier": "A" if (good["tier"] == "A").any() else "B",
+            "tier": min(good["tier"], key=TIER_ORDER.index),
             "venues": sorted(set(good["venue"])),
             "pairs_now": int(len(good)), "pairs_other_tiers": int(len(g) - len(good)),
             "pm_source": good["pm_source"].mode().iloc[0] if good["pm_source"].notna().any() else None,
@@ -188,7 +201,7 @@ def targets(df):
             "pm_volume_24h": float(good["pm_volume_24h"].sum()),
             "example_pm": good["pm_slug"].iloc[0], "example_other": f"{good['venue'].iloc[0]}:{good['market'].iloc[0]}",
         })
-    out.sort(key=lambda d: (d["tier"], -d["pm_volume_24h"]))
+    out.sort(key=lambda d: (TIER_ORDER.index(d["tier"]), -d["pm_volume_24h"]))
     return out
 
 
@@ -210,7 +223,10 @@ def write_report(df, coverage, notes, tg, path, stamp):
                         ("paired with Polymarket", lambda r: r["paired"])]),
              "\n## Tiers\n",
              "- **A**: same source, settled automatically from a feed on both venues.\n"
-             "- **B**: same source or identical rules text, but a person settles it on at least one venue.\n"
+             "- **A-sports**: a sports/esports result with word-for-word identical rules on both venues; "
+             "only a resolver error remains.\n"
+             "- **B**: same source, but the rules are worded differently or the outcome needs judgment, "
+             "and a person settles it on at least one venue.\n"
              "- **C**: source, averaging, tie rule, window or outcomes differ.\n"
              "- **?**: linked, but the source couldn't be confirmed from published data.\n"]
     if not df.empty:

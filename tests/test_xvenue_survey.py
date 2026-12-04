@@ -67,3 +67,21 @@ def test_targets_keep_recurring_a_and_b_only():
     assert [t["family"] for t in tg] == ["btc-up-or-down-15m"]
     assert tg[0]["tier"] == "A" and tg[0]["pairs_now"] == 2 and tg[0]["venues"] == ["limitless"]
     assert survey.targets(pd.DataFrame()) == []
+
+
+def test_sports_with_identical_rules_is_a_sports():
+    rules = "In the upcoming NBA game on December 10, if the Rockets win, resolves to Rockets. Source: https://www.nba.com/"
+    a = Market(venue="polymarket", market_id="a", title="Rockets vs. Clippers", outcomes=["Rockets", "Clippers"],
+               open_ts_ms=0, close_ts_ms=T0, rules=rules, resolution_source="https://www.nba.com/",
+               raw={"_event_tags": ["sports", "nba"], "_series": {"slug": "nba-2026", "recurrence": "daily"}})
+    b = Market(venue="predictfun", market_id="b", title="Rockets vs. Clippers", outcomes=["HOU", "LAC"],
+               open_ts_ms=0, close_ts_ms=T0, rules=rules, raw={"_category": {"resolutionProvider": "THREE_PO"}})
+    assert survey.tier(pair(a, b)) == "A-sports"
+    reworded = Market(venue="limitless", market_id="c", title="Rockets vs. Clippers", outcomes=["Rockets", "Clippers"],
+                      open_ts_ms=0, close_ts_ms=T0, rules="Rockets vs Clippers, Dec 10. Winner per nba.com",
+                      raw={"automationType": "manual"})
+    assert survey.tier(pair(a, reworded)) == "B"
+    weather = Market(**{**a.__dict__, "raw": {"_event_tags": ["weather"]}})
+    assert survey.tier(pair(weather, b)) == "B"
+    tg = survey.targets(pd.DataFrame([survey.row(pair(a, b)), survey.row(pair(pm(), lim()))]))
+    assert [t["tier"] for t in tg] == ["A", "A-sports"]

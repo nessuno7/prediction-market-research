@@ -1,26 +1,9 @@
 {
-  "generated_utc": "2026-12-04 05:34",
+  "generated_utc": "2026-12-04 05:55",
   "notes": {
     "predictfun": "testnet (no PREDICT_FUN_API_KEY): structure only, not real markets"
   },
   "targets": [
-    {
-      "family": "btc-up-or-down-daily",
-      "recurrence": "daily",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "btc-usd-twap-60s-streams",
-      "other_source": "btc-usd-twap-60s-streams",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 21735.767376999996,
-      "example_pm": "btc-updown-1d-1796317200",
-      "example_other": "limitless:btc-up-or-down-daily-p-1796306733405"
-    },
     {
       "family": "btc-up-or-down-hourly",
       "recurrence": "hourly",
@@ -34,9 +17,43 @@
       "other_source": "btc-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 7205.610677999999,
+      "pm_volume_24h": 25185.274301999998,
       "example_pm": "btc-updown-1h-1796360400",
       "example_other": "limitless:btc-up-or-down-hourly-p-1796349905601"
+    },
+    {
+      "family": "btc-up-or-down-daily",
+      "recurrence": "daily",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "btc-usd-twap-60s-streams",
+      "other_source": "btc-usd-twap-60s-streams",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 22334.321468,
+      "example_pm": "btc-updown-1d-1796317200",
+      "example_other": "limitless:btc-up-or-down-daily-p-1796306733405"
+    },
+    {
+      "family": "btc-up-or-down-15m",
+      "recurrence": "15m",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "btc-usd-twap-60s-streams",
+      "other_source": "btc-usd-twap-60s-streams",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 9438.896741999997,
+      "example_pm": "btc-updown-15m-1796363100",
+      "example_other": "limitless:btc-up-or-down-15-min-1796363100"
     },
     {
       "family": "eth-up-or-down-daily",
@@ -51,26 +68,9 @@
       "other_source": "eth-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 4668.480301,
+      "pm_volume_24h": 5102.244144,
       "example_pm": "eth-updown-1d-1796317200",
       "example_other": "limitless:eth-up-or-down-daily-p-1796306738998"
-    },
-    {
-      "family": "gold-daily-up-or-down",
-      "recurrence": "daily",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "pyth:metal.xau",
-      "other_source": "pyth:metal.xau",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 1998.0109870000001,
-      "example_pm": "xauusd-up-or-down-on-december-4-2026",
-      "example_other": "limitless:gold-daily-up-or-down-p-1796324756201"
     },
     {
       "family": "eth-up-or-down-hourly",
@@ -85,9 +85,26 @@
       "other_source": "eth-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 1328.7188849999998,
+      "pm_volume_24h": 2955.2222129999996,
       "example_pm": "eth-updown-1h-1796360400",
       "example_other": "limitless:eth-up-or-down-hourly-p-1796349916740"
+    },
+    {
+      "family": "gold-daily-up-or-down",
+      "recurrence": "daily",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "pyth:metal.xau",
+      "other_source": "pyth:metal.xau",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 2198.010987,
+      "example_pm": "xauusd-up-or-down-on-december-4-2026",
+      "example_other": "limitless:gold-daily-up-or-down-p-1796324756201"
     },
     {
       "family": "solana-up-or-down-daily",
@@ -102,9 +119,43 @@
       "other_source": "sol-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 1275.6197070000003,
+      "pm_volume_24h": 1349.359707,
       "example_pm": "sol-updown-1d-1796317200",
       "example_other": "limitless:solana-up-or-down-daily-p-1796306744688"
+    },
+    {
+      "family": "spy-daily-up-or-down",
+      "recurrence": "daily",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "pyth:equity.us.spy",
+      "other_source": "pyth:equity.us.spy",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 1268.130715,
+      "example_pm": "spy-up-or-down-on-december-4-2026",
+      "example_other": "limitless:spy-daily-up-or-down-p-1796321218876"
+    },
+    {
+      "family": "solana-up-or-down-hourly",
+      "recurrence": "hourly",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "sol-usd-twap-60s-streams",
+      "other_source": "sol-usd-twap-60s-streams",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 901.8512850000002,
+      "example_pm": "sol-updown-1h-1796360400",
+      "example_other": "limitless:solana-up-or-down-hourly-p-1796349922619"
     },
     {
       "family": "xrp-up-or-down-daily",
@@ -124,40 +175,6 @@
       "example_other": "limitless:xrp-up-or-down-daily-p-1796306775800"
     },
     {
-      "family": "solana-up-or-down-hourly",
-      "recurrence": "hourly",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "sol-usd-twap-60s-streams",
-      "other_source": "sol-usd-twap-60s-streams",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 577.8884380000001,
-      "example_pm": "sol-updown-1h-1796360400",
-      "example_other": "limitless:solana-up-or-down-hourly-p-1796349922619"
-    },
-    {
-      "family": "spy-daily-up-or-down",
-      "recurrence": "daily",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "pyth:equity.us.spy",
-      "other_source": "pyth:equity.us.spy",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 330.380715,
-      "example_pm": "spy-up-or-down-on-december-4-2026",
-      "example_other": "limitless:spy-daily-up-or-down-p-1796321218876"
-    },
-    {
       "family": "xrp-up-or-down-hourly",
       "recurrence": "hourly",
       "tier": "A",
@@ -170,9 +187,26 @@
       "other_source": "xrp-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 298.25,
+      "pm_volume_24h": 583.575441,
       "example_pm": "xrp-updown-1h-1796360400",
       "example_other": "limitless:xrp-up-or-down-hourly-p-1796349929083"
+    },
+    {
+      "family": "bnb-up-or-down-hourly",
+      "recurrence": "hourly",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "bnb-usd-twap-60s-streams",
+      "other_source": "bnb-usd-twap-60s-streams",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 143.009615,
+      "example_pm": "bnb-updown-1h-1796360400",
+      "example_other": "limitless:bnb-up-or-down-hourly-p-1796349935852"
     },
     {
       "family": "nvda-daily-up-down",
@@ -222,26 +256,9 @@
       "other_source": "btc-usd",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 98.039216,
-      "example_pm": "btc-updown-5m-1796362200",
-      "example_other": "limitless:btc-up-or-down-5-min-1796362200"
-    },
-    {
-      "family": "bnb-up-or-down-hourly",
-      "recurrence": "hourly",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "bnb-usd-twap-60s-streams",
-      "other_source": "bnb-usd-twap-60s-streams",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 88.581941,
-      "example_pm": "bnb-updown-1h-1796360400",
-      "example_other": "limitless:bnb-up-or-down-hourly-p-1796349935852"
+      "pm_volume_24h": 87.841961,
+      "example_pm": "btc-updown-5m-1796363700",
+      "example_other": "limitless:btc-up-or-down-5-min-1796363700"
     },
     {
       "family": "bnb-up-or-down-daily",
@@ -261,8 +278,25 @@
       "example_other": "limitless:bnb-up-or-down-daily-p-1796306781670"
     },
     {
-      "family": "eth-up-or-down-15m",
-      "recurrence": "15m",
+      "family": "tsla-daily-up-down",
+      "recurrence": "daily",
+      "tier": "A",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 1,
+      "pairs_other_tiers": 0,
+      "pm_source": "pyth:equity.us.tsla",
+      "other_source": "pyth:equity.us.tsla",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "auto (feed)",
+      "pm_volume_24h": 34.0,
+      "example_pm": "tsla-up-or-down-on-december-4-2026",
+      "example_other": "limitless:tsla-daily-up-down-p-1796321177856"
+    },
+    {
+      "family": "eth-up-or-down-5m",
+      "recurrence": "5m",
       "tier": "A",
       "venues": [
         "limitless"
@@ -273,26 +307,9 @@
       "other_source": "eth-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 65.542223,
-      "example_pm": "eth-updown-15m-1796362200",
-      "example_other": "limitless:eth-up-or-down-15-min-1796362200"
-    },
-    {
-      "family": "btc-up-or-down-15m",
-      "recurrence": "15m",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "btc-usd-twap-60s-streams",
-      "other_source": "btc-usd-twap-60s-streams",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 35.0,
-      "example_pm": "btc-updown-15m-1796362200",
-      "example_other": "limitless:btc-up-or-down-15-min-1796362200"
+      "pm_volume_24h": 25.0,
+      "example_pm": "eth-updown-5m-1796363700",
+      "example_other": "limitless:eth-up-or-down-5-min-1796363700"
     },
     {
       "family": "doge-up-or-down-hourly",
@@ -307,7 +324,7 @@
       "other_source": "doge-usd-twap-60s-streams",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
-      "pm_volume_24h": 6.0,
+      "pm_volume_24h": 14.474575,
       "example_pm": "doge-updown-1h-1796360400",
       "example_other": "limitless:doge-up-or-down-hourly-p-1796349930225"
     },
@@ -346,8 +363,8 @@
       "example_other": "limitless:aapl-daily-up-down-p-1796321176170"
     },
     {
-      "family": "eth-up-or-down-5m",
-      "recurrence": "5m",
+      "family": "eth-up-or-down-15m",
+      "recurrence": "15m",
       "tier": "A",
       "venues": [
         "limitless"
@@ -359,8 +376,8 @@
       "pm_resolver": "uma (from feed)",
       "other_resolver": "auto (feed)",
       "pm_volume_24h": 0.0,
-      "example_pm": "eth-updown-5m-1796362200",
-      "example_other": "limitless:eth-up-or-down-5-min-1796362200"
+      "example_pm": "eth-updown-15m-1796363100",
+      "example_other": "limitless:eth-up-or-down-15-min-1796363100"
     },
     {
       "family": "googl-daily-up-down",
@@ -482,39 +499,108 @@
       "example_other": "limitless:spcx-daily-up-or-down-p-1796321179438"
     },
     {
-      "family": "tsla-daily-up-down",
+      "family": "dota-2",
       "recurrence": "daily",
-      "tier": "A",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 1,
-      "pairs_other_tiers": 0,
-      "pm_source": "pyth:equity.us.tsla",
-      "other_source": "pyth:equity.us.tsla",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "auto (feed)",
-      "pm_volume_24h": 0.0,
-      "example_pm": "tsla-up-or-down-on-december-4-2026",
-      "example_other": "limitless:tsla-daily-up-down-p-1796321177856"
-    },
-    {
-      "family": "nba-2026",
-      "recurrence": "daily",
-      "tier": "B",
+      "tier": "A-sports",
       "venues": [
         "limitless",
         "predictfun"
       ],
-      "pairs_now": 351,
+      "pairs_now": 26,
+      "pairs_other_tiers": 4,
+      "pm_source": "dotabuff.com",
+      "other_source": "dotabuff.com",
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "auto (sports data)",
+      "pm_volume_24h": 2636823.6362770004,
+      "example_pm": "dota2-legion1-tt2-2026-12-03",
+      "example_other": "limitless:legion-vs-team-tidebound-1796261401994"
+    },
+    {
+      "family": "ufc",
+      "recurrence": "weekly",
+      "tier": "A-sports",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 15,
+      "pairs_other_tiers": 0,
+      "pm_source": "ufc.com",
+      "other_source": null,
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "limitless team",
+      "pm_volume_24h": 294049.69826,
+      "example_pm": "ufc-isr-rom-2026-12-05",
+      "example_other": "limitless:ufc-fight-night-israel-adesanya-vs-roman-kopylov-middleweight-main-card-1796339155689"
+    },
+    {
+      "family": "premier-league-2025",
+      "recurrence": "daily",
+      "tier": "A-sports",
+      "venues": [
+        "predictfun"
+      ],
+      "pairs_now": 220,
+      "pairs_other_tiers": 0,
+      "pm_source": "premierleague.com",
+      "other_source": "premierleague.com",
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "three_po",
+      "pm_volume_24h": 125735.225798,
+      "example_pm": "epl-tot-ars-2026-12-06-spread-home-1pt5",
+      "example_other": "predictfun:4925086"
+    },
+    {
+      "family": "nba-2026",
+      "recurrence": "daily",
+      "tier": "A-sports",
+      "venues": [
+        "limitless",
+        "predictfun"
+      ],
+      "pairs_now": 285,
       "pairs_other_tiers": 0,
       "pm_source": "nba.com",
       "other_source": null,
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 6291757.671127999,
-      "example_pm": "nba-uta-por-2026-12-03",
-      "example_other": "limitless:jazz-vs-trail-blazers-1796180707880"
+      "pm_volume_24h": 107624.748543,
+      "example_pm": "nba-sas-dal-2026-12-04",
+      "example_other": "limitless:spurs-vs-mavericks-1796265307852"
+    },
+    {
+      "family": "ligue-1-2025",
+      "recurrence": "daily",
+      "tier": "A-sports",
+      "venues": [
+        "predictfun"
+      ],
+      "pairs_now": 41,
+      "pairs_other_tiers": 0,
+      "pm_source": "ligue1.com",
+      "other_source": null,
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "three_po",
+      "pm_volume_24h": 0.0,
+      "example_pm": "fl1-ogc-str-2026-10-11-exact-score-0-0",
+      "example_other": "predictfun:2896910"
+    },
+    {
+      "family": "soccer-fifwc",
+      "recurrence": "daily",
+      "tier": "A-sports",
+      "venues": [
+        "predictfun"
+      ],
+      "pairs_now": 8,
+      "pairs_other_tiers": 0,
+      "pm_source": "fifa.com",
+      "other_source": null,
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "predict_dot_fun",
+      "pm_volume_24h": 0.0,
+      "example_pm": "fifwc-esp-arg-2026-07-19-shots-enzo-fernandez-gte5",
+      "example_other": "predictfun:825312"
     },
     {
       "family": "fomc",
@@ -529,7 +615,7 @@
       "other_source": "federalreserve.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 5404985.877371,
+      "pm_volume_24h": 5402428.068643001,
       "example_pm": "will-the-fed-increase-interest-rates-by-25-bps-after-the-december-2026-meeting-20260729232808636",
       "example_other": "limitless:25-bps-increase-1793447374765"
     },
@@ -546,7 +632,7 @@
       "other_source": "binance:btcusdt",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 4642578.654518999,
+      "pm_volume_24h": 4594113.299884,
       "example_pm": "will-bitcoin-reach-250000-by-december-31-2026-579-442",
       "example_other": "limitless:250000-1792601368152"
     },
@@ -563,27 +649,9 @@
       "other_source": null,
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "auto (sports data)",
-      "pm_volume_24h": 3533266.682869,
-      "example_pm": "cs2-g2-lgc-2026-12-04",
-      "example_other": "limitless:g2-vs-legacy-1796310002121"
-    },
-    {
-      "family": "dota-2",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "limitless",
-        "predictfun"
-      ],
-      "pairs_now": 26,
-      "pairs_other_tiers": 4,
-      "pm_source": "dotabuff.com",
-      "other_source": "dotabuff.com",
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "auto (sports data)",
-      "pm_volume_24h": 2637448.5509349997,
-      "example_pm": "dota2-legion1-tt2-2026-12-03",
-      "example_other": "limitless:legion-vs-team-tidebound-1796261401994"
+      "pm_volume_24h": 4588690.863171999,
+      "example_pm": "cs2-mouz-nemi1-2026-12-04",
+      "example_other": "limitless:mouz-vs-nemiga-1796310002196"
     },
     {
       "family": "bitcoin-hit-price-weekly",
@@ -598,7 +666,7 @@
       "other_source": "binance:btcusdt",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 1281362.382096,
+      "pm_volume_24h": 1251127.486632,
       "example_pm": "will-bitcoin-reach-74k-november-30-december-6-2026",
       "example_other": "limitless:74000-1796015130760"
     },
@@ -615,26 +683,9 @@
       "other_source": "binance:ethusdt",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 427145.909017,
+      "pm_volume_24h": 423200.64370899997,
       "example_pm": "will-ethereum-dip-to-1500-by-december-31-2026-865-787",
       "example_other": "limitless:will-ethereum-dip-to-1500-by-december-31-2026-865-787-p"
-    },
-    {
-      "family": "ufc",
-      "recurrence": "weekly",
-      "tier": "B",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 15,
-      "pairs_other_tiers": 0,
-      "pm_source": "ufc.com",
-      "other_source": null,
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "limitless team",
-      "pm_volume_24h": 294133.66664899996,
-      "example_pm": "ufc-isr-rom-2026-12-05",
-      "example_other": "limitless:ufc-fight-night-israel-adesanya-vs-roman-kopylov-middleweight-main-card-1796339155689"
     },
     {
       "family": "valorant",
@@ -649,7 +700,7 @@
       "other_source": null,
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "auto (sports data)",
-      "pm_volume_24h": 276193.572516,
+      "pm_volume_24h": 346506.882328,
       "example_pm": "val-9z-uw1-2026-12-03",
       "example_other": "limitless:9z-team-vs-university-war-1796087700694"
     },
@@ -666,26 +717,9 @@
       "other_source": "binance:ethusdt",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 260321.90675199998,
+      "pm_volume_24h": 229771.29421300002,
       "example_pm": "will-ethereum-reach-2400-november-30-december-6-2026",
       "example_other": "limitless:2400-1796015225530"
-    },
-    {
-      "family": "premier-league-2025",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "predictfun"
-      ],
-      "pairs_now": 220,
-      "pairs_other_tiers": 0,
-      "pm_source": "premierleague.com",
-      "other_source": "premierleague.com",
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "three_po",
-      "pm_volume_24h": 125723.455367,
-      "example_pm": "epl-tot-ars-2026-12-06-spread-home-1pt5",
-      "example_other": "predictfun:4925086"
     },
     {
       "family": "seoul-daily-weather",
@@ -700,7 +734,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 50501.083418,
+      "pm_volume_24h": 51186.521779,
       "example_pm": "highest-temperature-in-seoul-on-december-6-2026-8corbelow",
       "example_other": "predictfun:5097980"
     },
@@ -717,26 +751,9 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 45368.018853,
+      "pm_volume_24h": 45897.79736700001,
       "example_pm": "highest-temperature-in-tokyo-on-december-6-2026-11corbelow",
       "example_other": "predictfun:5097942"
-    },
-    {
-      "family": "nyc-daily-weather",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "predictfun"
-      ],
-      "pairs_now": 43,
-      "pairs_other_tiers": 0,
-      "pm_source": "aviationweather.gov",
-      "other_source": "aviationweather.gov",
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "three_po",
-      "pm_volume_24h": 38844.46686,
-      "example_pm": "highest-temperature-in-nyc-on-december-5-2026-55forbelow",
-      "example_other": "predictfun:5042607"
     },
     {
       "family": "hong-kong-daily-weather",
@@ -751,9 +768,26 @@
       "other_source": "weather.gov.hk",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 37168.170104000004,
+      "pm_volume_24h": 39047.609362,
       "example_pm": "highest-temperature-in-hong-kong-on-december-6-2026-22corbelow",
       "example_other": "predictfun:5097916"
+    },
+    {
+      "family": "nyc-daily-weather",
+      "recurrence": "daily",
+      "tier": "B",
+      "venues": [
+        "predictfun"
+      ],
+      "pairs_now": 43,
+      "pairs_other_tiers": 0,
+      "pm_source": "aviationweather.gov",
+      "other_source": "aviationweather.gov",
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "three_po",
+      "pm_volume_24h": 38444.173418,
+      "example_pm": "highest-temperature-in-nyc-on-december-5-2026-55forbelow",
+      "example_other": "predictfun:5042607"
     },
     {
       "family": "houston-daily-weather",
@@ -768,26 +802,9 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 27939.634776,
+      "pm_volume_24h": 27948.974776000003,
       "example_pm": "highest-temperature-in-houston-on-december-5-2026-71forbelow",
       "example_other": "predictfun:5042495"
-    },
-    {
-      "family": "paris-daily-weather",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "predictfun"
-      ],
-      "pairs_now": 59,
-      "pairs_other_tiers": 0,
-      "pm_source": "aviationweather.gov",
-      "other_source": "aviationweather.gov",
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "three_po",
-      "pm_volume_24h": 26129.810230999996,
-      "example_pm": "highest-temperature-in-paris-on-december-6-2026-1corbelow",
-      "example_other": "predictfun:5097965"
     },
     {
       "family": "shanghai-daily-weather",
@@ -802,9 +819,26 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 25916.29812,
+      "pm_volume_24h": 27896.901265,
       "example_pm": "highest-temperature-in-shanghai-on-december-6-2026-20corbelow",
       "example_other": "predictfun:5097892"
+    },
+    {
+      "family": "paris-daily-weather",
+      "recurrence": "daily",
+      "tier": "B",
+      "venues": [
+        "predictfun"
+      ],
+      "pairs_now": 59,
+      "pairs_other_tiers": 0,
+      "pm_source": "aviationweather.gov",
+      "other_source": "aviationweather.gov",
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "three_po",
+      "pm_volume_24h": 26472.371310000002,
+      "example_pm": "highest-temperature-in-paris-on-december-6-2026-1corbelow",
+      "example_other": "predictfun:5097965"
     },
     {
       "family": "chicago-daily-weather",
@@ -819,7 +853,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 20005.706739,
+      "pm_volume_24h": 19932.033797,
       "example_pm": "highest-temperature-in-chicago-on-december-5-2026-45forbelow",
       "example_other": "predictfun:5042531"
     },
@@ -836,7 +870,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 18119.26562,
+      "pm_volume_24h": 18289.312282,
       "example_pm": "highest-temperature-in-miami-on-december-5-2026-75forbelow",
       "example_other": "predictfun:5042532"
     },
@@ -853,7 +887,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 14983.341681,
+      "pm_volume_24h": 15611.539175,
       "example_pm": "highest-temperature-in-taipei-on-december-6-2026-26corbelow",
       "example_other": "predictfun:5097954"
     },
@@ -870,7 +904,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 14087.045259999999,
+      "pm_volume_24h": 14365.368523000001,
       "example_pm": "highest-temperature-in-shenzhen-on-december-6-2026-23corbelow",
       "example_other": "predictfun:5097905"
     },
@@ -887,7 +921,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 13062.185465,
+      "pm_volume_24h": 13633.571244,
       "example_pm": "highest-temperature-in-london-on-december-6-2026-4corbelow",
       "example_other": "predictfun:5097928"
     },
@@ -904,7 +938,7 @@
       "other_source": "pyth:equity.us.spy",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 10018.722468,
+      "pm_volume_24h": 9967.557801,
       "example_pm": "will-spy-reach-765-by-november-30-2026",
       "example_other": "limitless:dollar765-1795820749361"
     },
@@ -921,7 +955,7 @@
       "other_source": "aviationweather.gov",
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "three_po",
-      "pm_volume_24h": 8863.157503999999,
+      "pm_volume_24h": 8874.157503999999,
       "example_pm": "highest-temperature-in-seattle-on-december-5-2026-39forbelow",
       "example_other": "predictfun:5043358"
     },
@@ -943,23 +977,6 @@
       "example_other": "limitless:33percent-1794835064094"
     },
     {
-      "family": "gold-hit-price-weekly",
-      "recurrence": "weekly",
-      "tier": "B",
-      "venues": [
-        "limitless"
-      ],
-      "pairs_now": 14,
-      "pairs_other_tiers": 0,
-      "pm_source": "pyth:metal.xau",
-      "other_source": "pyth:metal.xau",
-      "pm_resolver": "uma (from feed)",
-      "other_resolver": "limitless team",
-      "pm_volume_24h": 3518.139479,
-      "example_pm": "will-xauusd-reach-4000-by-november-30-2026",
-      "example_other": "limitless:dollar4000-1795820793108"
-    },
-    {
       "family": "trump-monthly-meeting",
       "recurrence": "monthly",
       "tier": "B",
@@ -972,26 +989,26 @@
       "other_source": null,
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 3246.330394,
+      "pm_volume_24h": 4149.968334,
       "example_pm": "will-trump-meet-with-mohammed-bin-salman-in-2026",
       "example_other": "limitless:mohammed-bin-salman-1787673220085"
     },
     {
-      "family": "atp",
-      "recurrence": "daily",
+      "family": "gold-hit-price-weekly",
+      "recurrence": "weekly",
       "tier": "B",
       "venues": [
         "limitless"
       ],
-      "pairs_now": 4,
+      "pairs_now": 14,
       "pairs_other_tiers": 0,
-      "pm_source": "atptour.com",
-      "other_source": null,
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "auto (sports data)",
-      "pm_volume_24h": 2528.1334639999995,
-      "example_pm": "atp-gomez-ratti-2026-12-04",
-      "example_other": "limitless:federico-agustin-gomez-vs-lucio-ratti-1796328001339"
+      "pm_source": "pyth:metal.xau",
+      "other_source": "pyth:metal.xau",
+      "pm_resolver": "uma (from feed)",
+      "other_resolver": "limitless team",
+      "pm_volume_24h": 3324.548889,
+      "example_pm": "will-xauusd-reach-4000-by-november-30-2026",
+      "example_other": "limitless:dollar4000-1795820793108"
     },
     {
       "family": "silver-hit-price-weekly",
@@ -1006,9 +1023,26 @@
       "other_source": "pyth:metal.xag",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 2302.8198399999997,
+      "pm_volume_24h": 2658.88984,
       "example_pm": "will-xagusd-reach-50-by-november-30-2026",
       "example_other": "limitless:dollar50-1795820832122"
+    },
+    {
+      "family": "atp",
+      "recurrence": "daily",
+      "tier": "B",
+      "venues": [
+        "limitless"
+      ],
+      "pairs_now": 4,
+      "pairs_other_tiers": 0,
+      "pm_source": "atptour.com",
+      "other_source": null,
+      "pm_resolver": "uma (human proposer)",
+      "other_resolver": "auto (sports data)",
+      "pm_volume_24h": 2539.4667959999997,
+      "example_pm": "atp-gomez-ratti-2026-12-04",
+      "example_other": "limitless:federico-agustin-gomez-vs-lucio-ratti-1796328001339"
     },
     {
       "family": "wta",
@@ -1023,7 +1057,7 @@
       "other_source": null,
       "pm_resolver": "uma (human proposer)",
       "other_resolver": "auto (sports data)",
-      "pm_volume_24h": 1824.641216,
+      "pm_volume_24h": 1872.31513,
       "example_pm": "wta-pigossi-vogt-2026-12-04",
       "example_other": "limitless:laura-pigossi-vs-marie-vogt-1796335203603"
     },
@@ -1074,7 +1108,7 @@
       "other_source": "pyth:equity.us.ewy",
       "pm_resolver": "uma (from feed)",
       "other_resolver": "limitless team",
-      "pm_volume_24h": 65.39,
+      "pm_volume_24h": 155.25,
       "example_pm": "will-ewy-reach-142-by-november-30-2026",
       "example_other": "limitless:dollar142-1795820876189"
     },
@@ -1094,40 +1128,6 @@
       "pm_volume_24h": 0.0,
       "example_pm": "will-dxy-reach-104-50-in-december-2026",
       "example_other": "limitless:10450-1795583119705"
-    },
-    {
-      "family": "ligue-1-2025",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "predictfun"
-      ],
-      "pairs_now": 41,
-      "pairs_other_tiers": 0,
-      "pm_source": "ligue1.com",
-      "other_source": null,
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "three_po",
-      "pm_volume_24h": 0.0,
-      "example_pm": "fl1-ogc-str-2026-10-11-exact-score-0-0",
-      "example_other": "predictfun:2896910"
-    },
-    {
-      "family": "soccer-fifwc",
-      "recurrence": "daily",
-      "tier": "B",
-      "venues": [
-        "predictfun"
-      ],
-      "pairs_now": 8,
-      "pairs_other_tiers": 0,
-      "pm_source": "fifa.com",
-      "other_source": null,
-      "pm_resolver": "uma (human proposer)",
-      "other_resolver": "predict_dot_fun",
-      "pm_volume_24h": 0.0,
-      "example_pm": "fifwc-esp-arg-2026-07-19-shots-enzo-fernandez-gte5",
-      "example_other": "predictfun:825312"
     }
   ]
 }
