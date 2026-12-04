@@ -126,6 +126,7 @@ xvenue:
     limitless: https://api.limitless.exchange
     myriad: https://api-v2.myriadprotocol.com
     predictfun: https://api.predict.fun/v1
+    predictfun_testnet: https://api-testnet.predict.fun/v1   # no key; fake money, real schema
   # Limitless "new venue" taker fee = rate * (1 - p) * shares * p (docs, Dec 2026). Not reported per trade.
   limitless_taker_rate: 0.05
   # Predict.fun fallback base rate when a market has no feeRateBps (docs' worked examples use 2%).

@@ -122,6 +122,13 @@ def get_market(key):
     return parse_market(raw, ev)
 
 
+def get_market_by_gamma_id(gamma_id):
+    """Market by Gamma's numeric market id (what Myriad's externalSources publish)."""
+    raw = _c().get(f"{url('polymarket_gamma')}/markets/{gamma_id}")
+    ev_slug = ((raw.get("events") or [{}])[0]).get("slug")
+    return parse_market(raw, get_event(ev_slug) if ev_slug else None)
+
+
 def iter_events(closed=False, series_slug=None, tag_slug=None, page_size=100, max_pages=None, **params):
     """Raw Gamma events, keyset-paged. closed: False (open), True, or "any"."""
     q = {"limit": page_size, "series_slug": series_slug, "tag_slug": tag_slug,

@@ -1,24 +1,48 @@
-"""Predict.fun (BNB Chain). Mainnet REST needs an API key in the `x-api-key` header.
+"""Predict.fun (BNB Chain): markets, fills with the fee each taker paid, books.
 
-The key is read from the environment variable PREDICT_FUN_API_KEY (python-dotenv loads it from .env
-if present). Nothing here prints or logs it. Get a key at https://developers.predict.fun.
+Mainnet needs an API key in the `x-api-key` header, read from the environment variable
+PREDICT_FUN_API_KEY (python-dotenv loads it from .env if present; nothing here prints it).
+Get a key at https://developers.predict.fun. The testnet needs no key, has the same schema and
+fake money: select it with set_network("testnet") or PREDICT_FUN_NETWORK=testnet.
 
-Market.market_id is the integer market id as a string; Market.series is the seriesSlug.
-Written from the docs (dev.predict.fun) and NOT yet tested against the live API: no key was
-available when it was written. Check field names on first use.
+Structure: a *category* (slug, e.g. "spy-updown-15m-1796845500") is the event and holds one or more
+binary *markets* (integer id). Category slugs for recurring and sports events copy Polymarket's event
+slugs, and markets list `polymarketConditionIds` when Predict.fun links them to Polymarket.
+
+Market.market_id is the integer id as a string; Market.parent_id is the category slug. Start/end
+times, the oracle and the up/down price feed live on the category, so they're copied onto the Market.
+Prices, sizes and fees in trades are 18-decimal integers. Trade.fee is what the taker actually paid
+(fees on buys are taken in shares and converted to $ at the fill price). Trade.fee_est is the full,
+undiscounted fee: on testnet most fills paid exactly that, a few wallets paid 90 % or ~82 % of it.
 """
 import os
 
 from kbt.xvenue import fees
 from kbt.xvenue.http import client, url, xcfg
-from kbt.xvenue.models import Book, Market, Trade, iso_to_ms, sort_levels
+from kbt.xvenue.models import Book, Market, Trade, flip_levels, iso_to_ms, sort_levels
 
 VENUE = "predictfun"
 KEY_ENV = "PREDICT_FUN_API_KEY"
+WEI = 1e18
+_network = os.environ.get("PREDICT_FUN_NETWORK", "mainnet")
+_cat_cache = {}
 
 
 class MissingKey(RuntimeError):
     pass
+
+
+def set_network(name):
+    """'mainnet' (needs a key) or 'testnet' (no key, fake money)."""
+    global _network
+    if name not in ("mainnet", "testnet"):
+        raise ValueError(name)
+    _network = name
+    _cat_cache.clear()
+
+
+def network():
+    return _network
 
 
 def api_key():
@@ -32,7 +56,8 @@ def api_key():
         except ImportError:
             pass
     if not key:
-        raise MissingKey(f"set {KEY_ENV} (get a key at https://developers.predict.fun)")
+        raise MissingKey(f"set {KEY_ENV} (get a key at https://developers.predict.fun), "
+                         "or call set_network('testnet')")
     return key
 
 
@@ -45,81 +70,126 @@ def has_key():
 
 
 def _c():
+    if _network == "testnet":
+        return client(VENUE)
     return client(VENUE, headers={"x-api-key": api_key()})
+
+
+def _base():
+    return url("predictfun_testnet" if _network == "testnet" else "predictfun")
 
 
 def _data(js):
     return js.get("data", js) if isinstance(js, dict) else js
 
 
-def _ts_ms(v):
-    if v is None:
-        return None
-    if isinstance(v, (int, float)):
-        return int(v if v > 1e12 else v * 1000)
-    return iso_to_ms(v)
+# ---------- parsing ----------
 
-
-def parse_market(m):
-    outs = m.get("outcomes") or []
+def parse_fee(m):
     bps = m.get("feeRateBps")
+    return {"taker_bps": float(bps) if bps is not None else xcfg().predictfun_default_fee_bps,
+            "exponent": m.get("feeExponent", 1), "maker_bps": m.get("makerFeeBps"),
+            "from_api": bps is not None}
+
+
+def _source(cat):
+    ud = (cat.get("variantDetails") or {}).get("upDown") or {}
+    if ud:
+        return f"{(ud.get('priceFeedProvider') or '').lower()}:{ud.get('priceFeedSymbol')}:{ud.get('priceFeedId')}"
+    return (cat.get("resolutionProvider") or "").lower() or None
+
+
+def parse_market(m, cat=None):
+    """Market dict (+ its category dict, optional) -> Market."""
+    cat = cat or {}
+    outs = sorted(m.get("outcomes") or [], key=lambda o: o.get("indexSet", 0))
+    ext = {}
+    pm = [c for c in m.get("polymarketConditionIds") or [] if c]
+    if pm:
+        ext["polymarket_condition"] = pm[0]
+    if m.get("kalshiMarketTicker"):
+        ext["kalshi"] = m["kalshiMarketTicker"]
+    multi = len(cat.get("markets") or []) > 1
+    title = m.get("question") or m.get("title") or str(m["id"])
+    if multi and cat.get("title") and m.get("title"):
+        title = f"{cat['title'].strip()} [{m['title'].strip()}]"
     return Market(
         venue=VENUE,
         market_id=str(m["id"]),
-        title=m.get("question") or m.get("title") or str(m["id"]),
-        slug=m.get("slug"),
+        title=title,
+        slug=m.get("categorySlug"),
         condition_id=m.get("conditionId"),
-        parent_id=m.get("categorySlug"),
-        parent_title=m.get("title") if m.get("question") else None,
-        series=m.get("seriesSlug"),
+        parent_id=m.get("categorySlug") or cat.get("slug"),
+        parent_title=cat.get("title"),
+        series=(cat.get("slug") or "").rsplit("-", 1)[0] if (cat.get("slug") or "").split("-")[-1].isdigit() else None,
         outcomes=[o.get("name") for o in outs],
-        token_ids=[str(o.get("onChainId") or o.get("tokenId") or o.get("indexSet")) for o in outs],
-        open_ts_ms=_ts_ms(m.get("createdAt") or m.get("startTime")),
-        close_ts_ms=_ts_ms(m.get("endTime") or m.get("resolutionTime")),
-        status=m.get("status") or m.get("tradingStatus"),
-        resolution_source=m.get("resolutionSource"),
-        rules=m.get("description"),
-        fee={"taker_bps": float(bps) if bps is not None else xcfg().predictfun_default_fee_bps,
-             "maker_bps": m.get("makerFeeBps"), "from_api": bps is not None},
-        raw=m,
+        token_ids=[str(o.get("onChainId")) for o in outs],
+        open_ts_ms=iso_to_ms(cat.get("startsAt")) or iso_to_ms(m.get("createdAt")),
+        close_ts_ms=iso_to_ms(cat.get("endsAt")),
+        status=m.get("tradingStatus") or m.get("status"),
+        resolution_source=_source(cat),
+        rules=m.get("description") or cat.get("description"),
+        fee=parse_fee(m),
+        external=ext,
+        raw={**m, "_category": {k: v for k, v in cat.items() if k != "markets"}},
     )
 
 
 def parse_trade(t, market):
-    price = float(t.get("price") or t.get("priceDecimal") or 0)
-    size = float(t.get("amount") or t.get("shares") or t.get("quantity") or 0)
-    if size > 1e9:        # wei-style integer amounts
-        size /= 1e18
-    if price > 1:
-        price /= 1e18
-    oi = t.get("outcomeIndex", t.get("outcome"))
+    tk = t.get("taker") or {}
+    oc = tk.get("outcome") or {}
+    tok = str(oc.get("onChainId"))
+    if tok in market.token_ids:
+        outcome = market.token_ids.index(tok)
+    else:
+        outcome = {1: 0, 2: 1}.get(oc.get("indexSet"))
+    price = int(t.get("priceExecuted") or tk.get("price") or 0) / WEI
+    size = int(t.get("amountFilled") or tk.get("amount") or 0) / WEI
+    f = tk.get("fee") or {}
+    fee = None
+    if f.get("amount") is not None:
+        fee = int(f["amount"]) / WEI
+        if f.get("type") == "SHARES":
+            fee *= price            # fee taken in outcome shares -> $ at the fill price
     return Trade(
         venue=VENUE,
-        market_id=str(t.get("marketId") or market.market_id),
-        ts_ms=_ts_ms(t.get("executedAt") or t.get("createdAt") or t.get("timestamp")),
-        outcome=int(oi) if isinstance(oi, (int, str)) and str(oi).isdigit() else None,
-        side=(str(t.get("side") or t.get("quoteType") or "").lower() or None),
+        market_id=str((t.get("market") or {}).get("id") or market.market_id),
+        ts_ms=iso_to_ms(t.get("executedAt")),
+        outcome=outcome,
+        side={"Bid": "buy", "Ask": "sell"}.get(tk.get("quoteType")),
         price=price,
         size=size,
-        fee=float(t["fee"]) if t.get("fee") is not None else None,
+        fee=fee,
         fee_est=fees.taker_fee(VENUE, size, price, market.fee),
-        trade_id=str(t.get("id")) if t.get("id") is not None else None,
-        tx_hash=t.get("transactionHash") or t.get("txHash"),
+        trade_id=t.get("settlementId"),
+        tx_hash=t.get("transactionHash"),
         raw=t,
     )
 
 
+# ---------- markets ----------
+
+def get_category(slug):
+    if slug not in _cat_cache:
+        _cat_cache[slug] = _data(_c().get(f"{_base()}/categories/{slug}"))
+    return _cat_cache[slug]
+
+
 def get_market(market_id):
-    return parse_market(_data(_c().get(f"{url('predictfun')}/markets/{market_id}", {"includeStats": "true"})))
+    m = _data(_c().get(f"{_base()}/markets/{market_id}"))
+    cat = get_category(m["categorySlug"]) if m.get("categorySlug") else None
+    return parse_market(m, cat)
 
 
-def iter_markets(max_pages=None, page_size=100, **params):
+def iter_categories(max_pages=None, page_size=100, **params):
+    """Raw categories (events), each with its markets. Pass status="OPEN" etc. as params."""
     q = {"first": page_size, **params}
     pages = 0
     while True:
-        js = _c().get(f"{url('predictfun')}/markets", q)
-        for m in _data(js) or []:
-            yield parse_market(m)
+        js = _c().get(f"{_base()}/categories", q)
+        for c in _data(js) or []:
+            _cat_cache[c["slug"]] = c
+            yield c
         pages += 1
         cur = js.get("cursor") if isinstance(js, dict) else None
         if not cur or (max_pages and pages >= max_pages):
@@ -127,14 +197,26 @@ def iter_markets(max_pages=None, page_size=100, **params):
         q["after"] = cur
 
 
+def iter_markets(max_pages=None, page_size=100, **params):
+    """Every market of every category iter_categories returns (with category times and oracle)."""
+    for c in iter_categories(max_pages, page_size, **params):
+        for m in c.get("markets") or []:
+            yield parse_market(m, c)
+
+
+# ---------- trades ----------
+
 def iter_trades(market, since_ts_ms=None, max_pages=None, page_size=150):
+    """Fills, newest first, one row per taker order, with the fee the taker paid."""
     q = {"first": page_size, "marketId": market.market_id}
     pages = 0
     while True:
-        js = _c().get(f"{url('predictfun')}/orders/matches", q)
+        js = _c().get(f"{_base()}/orders/matches", q)
         for t in _data(js) or []:
             tr = parse_trade(t, market)
-            if since_ts_ms is not None and tr.ts_ms is not None and tr.ts_ms < since_ts_ms:
+            if tr.market_id != market.market_id:
+                continue
+            if since_ts_ms is not None and tr.ts_ms < since_ts_ms:
                 return
             yield tr
         pages += 1
@@ -144,11 +226,12 @@ def iter_trades(market, since_ts_ms=None, max_pages=None, page_size=150):
         q["after"] = cur
 
 
+# ---------- books ----------
+
 def get_book(market, outcome=0):
-    js = _data(_c().get(f"{url('predictfun')}/markets/{market.market_id}/orderbook"))
+    """The API book is the first outcome's (Yes/Up); outcome=1 is derived from it."""
+    js = _data(_c().get(f"{_base()}/markets/{market.market_id}/orderbook"))
     bids, asks = sort_levels(js.get("bids") or [], js.get("asks") or [])
     if outcome == 1:
-        from kbt.xvenue.models import flip_levels
-
         bids, asks = flip_levels(bids, asks)
     return Book(VENUE, market.market_id, outcome, bids, asks)

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from kbt.xvenue import limitless, myriad, polymarket, predictfun
+from kbt.xvenue import limitless, match, myriad, polymarket, predictfun
 
 pytestmark = pytest.mark.skipif(os.environ.get("XV_LIVE") != "1", reason="set XV_LIVE=1 to hit live APIs")
 
@@ -78,10 +78,42 @@ def test_myriad_trades_report_fees_matching_formula():
     assert len({x.market_id for x in myriad.iter_markets(max_pages=1)}) > 0
 
 
-@pytest.mark.skipif(not predictfun.has_key(), reason="PREDICT_FUN_API_KEY not set")
-def test_predictfun_markets_and_trades():
-    ms = list(predictfun.iter_markets(max_pages=1, page_size=10))
-    assert ms
-    m = ms[0]
-    assert m.fee["taker_bps"] >= 0
-    list(predictfun.iter_trades(m, max_pages=1, page_size=20))
+@pytest.fixture
+def predictfun_net():
+    """Mainnet if a key is set, else the keyless testnet (same schema, fake money)."""
+    prev = predictfun.network()
+    predictfun.set_network("mainnet" if predictfun.has_key() else "testnet")
+    yield predictfun.network()
+    predictfun.set_network(prev)
+
+
+def test_predictfun_trades_report_fees_matching_formula(predictfun_net):
+    recent = predictfun._c().get(f"{predictfun._base()}/orders/matches", {"first": 20}).get("data") or []
+    assert recent, f"no fills at all on {predictfun_net}"
+    m = predictfun.get_market(recent[0]["market"]["id"])
+    trades = list(predictfun.iter_trades(m, max_pages=1, page_size=50))
+    assert trades, f"no Predict.fun market with trades found on {predictfun_net}"
+    _check_trades(trades, m)
+    paid = [t for t in trades if t.fee]
+    assert paid
+    # the formula is the undiscounted fee; some wallets get a discount (seen: 10 % and ~18 % off)
+    for t in paid:
+        assert 0.5 * t.fee_est <= t.fee <= t.fee_est * (1 + 1e-3) + 1e-12
+    assert sum(t.fee == pytest.approx(t.fee_est, rel=1e-3) for t in paid) >= len(paid) / 2
+    _check_book(predictfun.get_book(m, 0))
+
+
+def test_match_limitless_crypto_updown_to_polymarket():
+    pairs = match.match_markets(limitless.iter_markets(trade_type="clob", max_pages=2))
+    updown = [p for p in pairs if p.other.series and "up-or-down" in p.other.slug and p.pm.slug and
+              p.pm.slug.split("-")[0] in ("btc", "eth") and p.pm.close_ts_ms - p.pm.open_ts_ms <= 3_600_000]
+    assert updown, "no BTC/ETH up/down pairs found"
+    assert all(p.method == "published_link" and p.relation == "equivalent" for p in updown),         [(p.other.slug, p.relation, p.issues) for p in updown if p.relation != "equivalent"]
+
+
+def test_match_myriad_published_links():
+    ms = list(myriad.iter_markets(max_pages=1))
+    linked = [m for m in ms if m.external.get("polymarket")]
+    pairs = match.match_markets(linked)
+    assert linked and len(pairs) >= 0.9 * len(linked)
+    assert all(p.method == "published_link" for p in pairs)
