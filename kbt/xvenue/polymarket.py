@@ -67,7 +67,8 @@ def parse_market(m, event=None):
         resolution_source=m.get("resolutionSource") or event.get("resolutionSource") or None,
         rules=m.get("description"),
         fee=parse_fee(m),
-        raw=m,
+        raw={**m, "_series": {k: (event.get("series") or [{}])[0].get(k) for k in ("slug", "recurrence", "title")},
+             "_event_tags": [x.get("slug") for x in event.get("tags") or []]},
     )
 
 
@@ -120,6 +121,10 @@ def get_market(key):
     ev_slug = ((raw.get("events") or [{}])[0]).get("slug")
     ev = get_event(ev_slug) if ev_slug else None
     return parse_market(raw, ev)
+
+
+def get_event_by_id(event_id):
+    return _c().get(f"{url('polymarket_gamma')}/events/{event_id}")
 
 
 def get_market_by_gamma_id(gamma_id):

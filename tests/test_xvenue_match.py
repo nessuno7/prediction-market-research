@@ -34,7 +34,8 @@ def lim_market(**kw):
 def test_identical_up_down_markets_are_equivalent():
     rel, flip, checks, issues = match.compare(pm_market(), lim_market())
     assert rel == "equivalent" and not flip and not issues
-    assert checks == {"window": True, "outcomes": True, "source": True, "averaging": True, "tie_rule": True}
+    assert checks == {"window": True, "outcomes": True, "source": True, "averaging": True, "tie_rule": True,
+                      "rules_text": False}     # same rule, different wording: still equivalent
 
 
 def test_end_time_off_is_a_mismatch():
@@ -211,3 +212,76 @@ def test_predictfun_network_switch():
         predictfun.set_network("mainnet")
     with pytest.raises(ValueError):
         predictfun.set_network("devnet")
+
+
+def test_identical_rules_text_settles_unknown_checks():
+    rules = "Resolves to LEGION if LEGION win the Dota 2 match on December 3, 2026. Source: https://www.dreamleague.gg"
+    a = Market(venue="polymarket", market_id="a", title="LEGION vs Team Tidebound", outcomes=["LEGION", "Team Tidebound"],
+               open_ts_ms=0, close_ts_ms=T0, rules=rules)
+    b = Market(venue="limitless", market_id="b", title="LEGION vs Team Tidebound", outcomes=["Team Tidebound", "LEGION"],
+               open_ts_ms=T0 - 3_600_000, close_ts_ms=T0, rules="<p>" + rules + "</p>")
+    rel, flip, checks, issues = match.compare(a, b)
+    assert rel == "equivalent" and flip and checks["rules_text"] and checks["source"] and not issues
+
+
+def test_rules_text_with_a_different_number_is_not_the_same():
+    a = Market(venue="polymarket", market_id="a", title="ETH above 2400 on Dec 5?", rules="Resolves Yes if the Binance ETH/USDT 1 minute candle close at 12:00 ET on Dec 5 is above 2400.")
+    b = Market(venue="limitless", market_id="b", title="ETH above 2400 on Dec 5?", rules="Resolves Yes if the Binance ETH/USDT 1 minute candle close at 12:00 ET on Dec 5 is above 2500.")
+    sim, same_nums = match.rules_similarity(a, b)
+    assert sim > 0.9 and not same_nums
+    assert match.compare(a, b)[2]["rules_text"] is False
+    assert match.source_key(a) == {"provider": "binance", "stream": "binance:ethusdt", "feed_id": None}
+
+
+def test_pyth_source_from_rules():
+    m = Market(venue="limitless", market_id="x", title="TSLA Up or Down", resolution_source="pyth-pro",
+               rules='<p>... price at <a href="https://pythdata.app/explore/Equity.US.TSLA/USD">Pyth</a></p>')
+    assert match.source_key(m)["stream"] == "pyth:equity.us.tsla/usd"
+
+
+def test_game_with_different_listed_end_is_same_match():
+    a = Market(venue="polymarket", market_id="a", title="Dota 2: LEGION vs Team Tidebound (BO3)",
+               outcomes=["LEGION", "Team Tidebound"], open_ts_ms=T0, close_ts_ms=T0 + 3_600_000,
+               resolution_source="https://www.dotabuff.com/", rules="LEGION vs Team Tidebound, December 3, 1:00 PM ET")
+    b = Market(venue="limitless", market_id="b", title="LEGION vs Team Tidebound", outcomes=["LEGION", "Team Tidebound"],
+               open_ts_ms=T0, close_ts_ms=T0 + 3_600_000 + 64_800_000, rules="LEGION vs Team Tidebound, December 3 UTC")
+    rel, flip, checks, issues = match.compare(a, b)
+    assert rel == "unverified" and checks["window"] is None and checks["source"] is True and not flip
+    assert "listed end differs" in issues[0]
+
+
+def test_price_market_end_must_still_match():
+    rel, _, checks, _ = match.compare(pm_market(), lim_market(close_ts_ms=T0 + 900_000 + 3_600_000))
+    assert rel == "mismatch" and checks["window"] is False
+
+
+def test_predictfun_resolution_provider_is_not_a_source():
+    cat = {**PF_CAT, "variantDetails": None, "resolutionProvider": "THREE_PO"}
+    assert predictfun.parse_market(PF_MARKET, cat).resolution_source is None
+
+
+def test_pick_in_event_respects_map_number():
+    mw = Market(venue="polymarket", market_id="mw", title="CS: MOUZ vs Nemiga [Match Winner]", outcomes=["MOUZ", "Nemiga"],
+                raw={"question": "Counter-Strike: MOUZ vs Nemiga (BO3)", "sportsMarketType": "moneyline"})
+    m2 = Market(venue="polymarket", market_id="m2", title="CS: MOUZ vs Nemiga - Map 2 Winner", outcomes=["MOUZ", "Nemiga"],
+                raw={"question": "Counter-Strike: MOUZ vs Nemiga - Map 2 Winner", "sportsMarketType": "child_moneyline"})
+    lim = Market(venue="limitless", market_id="x", title="MOUZ vs Nemiga: Map 2 Winner", outcomes=["MOUZ", "Nemiga"])
+    assert match._pick_in_event([mw, m2], lim) is m2
+    lim_match = Market(venue="limitless", market_id="y", title="MOUZ vs Nemiga", outcomes=["MOUZ", "Nemiga"])
+    assert match._pick_in_event([m2, mw], lim_match) is mw
+
+
+def test_abbreviated_outcomes_aligned_by_position_when_rules_identical():
+    rules = "In the upcoming NBA game, scheduled for December 10, if the Houston Rockets win, resolves to Rockets."
+    a = Market(venue="polymarket", market_id="a", title="Rockets vs. Clippers", outcomes=["Rockets", "Clippers"],
+               open_ts_ms=0, close_ts_ms=T0, rules=rules, resolution_source="https://www.nba.com/")
+    b = Market(venue="predictfun", market_id="b", title="Rockets vs. Clippers", outcomes=["HOU", "LAC"],
+               open_ts_ms=0, close_ts_ms=T0, rules=rules)
+    rel, flip, checks, issues = match.compare(a, b)
+    assert rel == "equivalent" and not flip and "aligned by position" in issues[-1]
+
+
+def test_image_links_are_not_sources():
+    m = Market(venue="predictfun", market_id="w", title="Highest temperature in NYC on Dec 4?",
+               rules='<img src="https://market-upload.s3.amazonaws.com/x.png"> Resolves per https://www.wunderground.com/history/daily/KLGA')
+    assert match.source_key(m)["provider"] == "wunderground.com"

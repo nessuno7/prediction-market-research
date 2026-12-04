@@ -34,6 +34,9 @@ SHORT_S = 86_400              # markets up to a day long must match start and en
 WINDOW_TOL_S = 60             # ... within this many seconds
 LONG_CLOSE_TOL_S = 2 * 86_400 # longer markets: end dates within two days
 
+_FILE_HOSTS = ("amazonaws.com", "cloudfront.net", "static.", "cdn.", "imgur", "googleusercontent")
+RULES_SAME = 0.9             # rules-text similarity counted as "the same rules"
+PRICE_FEEDS = ("chainlink", "pyth", "binance", "coinbase", "cfbenchmarks")
 _PROVIDER_FAMILIES = ("chainlink", "pyth", "binance", "coinbase", "cfbenchmarks", "uma")
 _ASSET_ALIASES = {"bitcoin": "btc", "ethereum": "eth", "solana": "sol", "dogecoin": "doge", "ripple": "xrp"}
 
@@ -62,6 +65,30 @@ def norm(s):
     return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
 
 
+def clean_rules(s):
+    """Rules text without HTML, entities or extra spaces, lower case."""
+    s = re.sub(r"<[^>]+>", " ", s or "")
+    s = s.replace("&quot;", '"').replace("&amp;", "&").replace("&#39;", "'").replace("&nbsp;", " ")
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def rules_similarity(a, b):
+    """0..1 similarity of two markets' rules text, and whether every number in them is the same."""
+    import difflib
+
+    ra, rb = clean_rules(a.rules)[:2000], clean_rules(b.rules)[:2000]
+    if not ra or not rb:
+        return None, None
+    nums = lambda s: sorted(re.findall(r"\d+(?:[.,]\d+)?", s))
+    if ra == rb:
+        return 1.0, True
+    # compare words, not characters: far faster and just as telling for rules text
+    sm = difflib.SequenceMatcher(None, ra.split(), rb.split())
+    if sm.real_quick_ratio() < 0.5 or sm.quick_ratio() < 0.5:
+        return sm.quick_ratio(), nums(ra) == nums(rb)
+    return sm.ratio(), nums(ra) == nums(rb)
+
+
 def title_similarity(a, b):
     """Jaccard overlap of the words in two titles (0..1)."""
     wa, wb = set(norm(a.title).split()), set(norm(b.title).split())
@@ -76,9 +103,16 @@ def source_key(m):
         hit = re.search(r"https?://data\.chain\.link/streams/[A-Za-z0-9\-]+", m.rules or "")
         if hit:
             rs = hit.group(0)
+    rules = clean_rules(m.rules)
+    pyth = re.search(r"pythdata\.app/explore/([A-Za-z0-9.\-/_]+)", rs + " " + (m.rules or ""))
     if "data.chain.link/streams/" in rs:
         out["provider"] = "chainlink"
         out["stream"] = rs.split("data.chain.link/streams/")[1].split("?")[0].strip("/").lower()
+    elif pyth:
+        out.update(provider="pyth", stream="pyth:" + pyth.group(1).strip("/.").lower())
+    elif "binance" in rules and ("candle" in rules or "binance" in rs.lower()):
+        pair = re.search(r"\b([a-z0-9]{2,10}) ?/ ?(usdt|usdc|usd)\b", rules)
+        out.update(provider="binance", stream=f"binance:{pair.group(1)}{pair.group(2)}" if pair else None)
     elif rs.startswith("chainlink:"):                 # Predict.fun: chainlink:SYMBOL:feedId
         _, sym, fid = (rs.split(":") + [None, None])[:3]
         out.update(provider="chainlink", feed_id=(fid or "").lower() or None)
@@ -86,6 +120,14 @@ def source_key(m):
         out["provider"] = re.sub(r"^https?://(www\.)?", "", rs).split("/")[0].lower()
     elif rs:
         out["provider"] = rs.lower()
+    if not out["provider"] or out["provider"] in ("chainlink", "pyth-pro", "pyth", "predict_dot_fun"):
+        for u in re.finditer(r"https?://(?:www\.)?([a-z0-9.\-]+\.[a-z]{2,})(/[^\s\"'<>)]*)?", (m.rules or "").lower()):
+            host, path_ = u.group(1), u.group(2) or ""
+            if any(x in host for x in _FILE_HOSTS) or path_.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")):
+                continue
+            if not out["stream"] and not out["provider"]:
+                out["provider"] = host
+            break
     if m.venue == "limitless":
         fid = (m.raw.get("priceOracleMetadata") or {}).get("chainlinkFeedId")
         out["feed_id"] = (fid or "").lower() or out["feed_id"]
@@ -116,6 +158,11 @@ def tie_rule(m):
     return None
 
 
+def _price_market(a, b):
+    """True if either side settles on a price feed (then times must match to the minute)."""
+    return any(source_key(m)["provider"] in PRICE_FEEDS for m in (a, b)) or is_updown(a) or is_updown(b)
+
+
 def first_outcome_is_yes(m):
     o = norm(m.outcomes[0]) if m.outcomes else ""
     if o in ("yes", "up"):
@@ -137,9 +184,13 @@ def compare(pm, other):
         d_close = abs(pm.close_ts_ms - other.close_ts_ms) / 1000
         if dur is not None and dur <= SHORT_S:
             d_open = abs(pm.open_ts_ms - (other.open_ts_ms or 0)) / 1000
-            if d_close > WINDOW_TOL_S:
+            if d_close > WINDOW_TOL_S and _price_market(pm, other):
                 checks["window"] = False
                 issues.append(f"end differs by {d_close:.0f} s")
+            elif d_close > WINDOW_TOL_S:
+                # events (games, weather days): venues list different close times for the same event
+                checks["window"] = None
+                issues.append(f"listed end differs by {d_close / 3600:.1f} h: check the event date in the rules")
             elif d_open > WINDOW_TOL_S:
                 # some venues list a creation time as the start; the reference price time is in the rules
                 checks["window"] = None
@@ -169,7 +220,10 @@ def compare(pm, other):
         checks["outcomes"] = True
         flip = a != b
 
-    # price source
+    names = {norm(x) for x in pm.outcomes} - {"yes", "no", "up", "down"}
+    named_outcomes = checks["outcomes"] is True and len(names) >= 2
+
+    # price source (or, for event markets, the named official source)
     sa, sb = source_key(pm), source_key(other)
     if sa["stream"] and sb["stream"]:
         checks["source"] = sa["stream"] == sb["stream"]
@@ -177,8 +231,13 @@ def compare(pm, other):
         checks["source"] = sa["feed_id"] == sb["feed_id"]
     elif sa["provider"] and sb["provider"] and sa["provider"] != sb["provider"]:
         checks["source"] = False
+    elif sa["provider"] and sa["provider"] == sb["provider"] and sa["provider"] not in PRICE_FEEDS:
+        checks["source"] = True
     else:
         checks["source"] = None
+    if checks["source"] is None and named_outcomes and not _price_market(pm, other):
+        # linked market whose answers are the same named teams/players: both settle on that event's result
+        checks["source"] = True
     if checks["source"] is False:
         issues.append(f"source {sa['stream'] or sa['feed_id'] or sa['provider']} vs "
                       f"{sb['stream'] or sb['feed_id'] or sb['provider']}")
@@ -194,11 +253,23 @@ def compare(pm, other):
         if checks["tie_rule"] is False:
             issues.append(f"tie resolves {ra} vs {rb}")
 
+    # identical rules text (every number included) means the same question, reference times and source
+    sim, same_nums = rules_similarity(pm, other)
+    checks["rules_text"] = None if sim is None else bool(sim >= RULES_SAME and same_nums)
+    if checks["rules_text"] and checks.get("outcomes") is None and len(pm.outcomes) == len(other.outcomes) == 2:
+        checks["outcomes"] = True       # e.g. "HOU"/"LAC" vs "Rockets"/"Clippers": same rules, same order
+        issues = [i for i in issues if not i.startswith("outcomes ")] + ["outcome names differ; aligned by position"]
+    if checks["rules_text"]:
+        for k in ("window", "source", "averaging", "tie_rule"):
+            if k in checks and checks[k] is None:
+                checks[k] = True
+        issues = [i for i in issues if "listed start" not in i and "listed end" not in i]
+
     if checks.get("window") is False or checks.get("outcomes") is False:
         relation = "mismatch"
     elif any(checks.get(k) is False for k in ("source", "averaging", "tie_rule")):
         relation = "different_resolution"
-    elif all(v is True for v in checks.values()):
+    elif all(v is True for k, v in checks.items() if k != "rules_text"):
         relation = "equivalent"
     else:
         relation = "unverified"
@@ -257,6 +328,12 @@ class Resolver:
     def by_slug(self, slug):
         return self._get(("slug", slug), lambda: polymarket.get_market(slug))
 
+    def event_markets_by_id(self, event_id):
+        def load():
+            ev = polymarket.get_event_by_id(event_id)
+            return [polymarket.parse_market(m, ev) for m in ev.get("markets") or [] if m.get("conditionId")]
+        return self._get(("event_id", event_id), load) or []
+
     def by_condition(self, cid):
         return self._get(("cid", cid), lambda: polymarket.get_market(cid))
 
@@ -271,14 +348,32 @@ class Resolver:
 
 
 def _pick_in_event(pm_markets, other):
-    """The market inside a Polymarket event that corresponds to `other` (by answer label)."""
+    """The market inside a Polymarket event that corresponds to `other`: by answer label, then by
+    outcome names (main moneyline first), then by the most similar rules text."""
     if len(pm_markets) == 1:
         return pm_markets[0]
     label = norm(other.raw.get("title") if other.venue == "predictfun" else other.title)
     for m in pm_markets:
         if label and label in (norm(m.raw.get("groupItemTitle")), norm(m.raw.get("question")), norm(m.title)):
             return m
-    return None
+    part = re.search(r"\b(map|game|set|round)\s*(\d+)\b", (other.title or "").lower())
+    if part:
+        tag = f"{part.group(1)} {part.group(2)}"
+        pm_markets = [m for m in pm_markets if tag in norm(m.raw.get("question") or m.title)]
+    else:
+        pm_markets = [m for m in pm_markets
+                      if not re.search(r"\b(map|game|set|round) \d+\b", norm(m.raw.get("question") or m.title))]
+    if not pm_markets:
+        return None
+    names = {norm(o) for o in other.outcomes} - {"yes", "no", "up", "down"}
+    if names:
+        hits = [m for m in pm_markets if {norm(o) for o in m.outcomes} == names]
+        hits.sort(key=lambda m: m.raw.get("sportsMarketType") != "moneyline")
+        if hits:
+            return hits[0]
+    scored = [(rules_similarity(m, other)[0] or 0, i) for i, m in enumerate(pm_markets)]
+    best, i = max(scored) if scored else (0, None)
+    return pm_markets[i] if best >= RULES_SAME else None
 
 
 def find_polymarket(other, resolver=None):
@@ -287,6 +382,10 @@ def find_polymarket(other, resolver=None):
     ext = other.external or {}
     if other.venue == "limitless" and ext.get("polymarket"):
         pm = r.by_slug(ext["polymarket"])
+        if pm:
+            return pm, "published_link"
+    if other.venue == "limitless" and ext.get("polymarket_event"):
+        pm = _pick_in_event(r.event_markets_by_id(ext["polymarket_event"]), other)
         if pm:
             return pm, "published_link"
     if other.venue == "myriad" and ext.get("polymarket"):

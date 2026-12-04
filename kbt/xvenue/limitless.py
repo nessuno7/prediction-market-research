@@ -34,11 +34,22 @@ def parse_fee(m):
             "taker_delay_ms": (m.get("settings") or {}).get("takerDelayMs") or md.get("takerDelayMs")}
 
 
+def _outcomes(m):
+    md = m.get("metadata") or {}
+    if "up or down" in (m.get("title") or "").lower():
+        return ["Up", "Down"]
+    if md.get("homeTeam") and md.get("awayTeam"):
+        return [md["homeTeam"], md["awayTeam"]]   # sports: Yes = the home team wins
+    return ["Yes", "No"]
+
+
 def parse_market(m):
     md = m.get("metadata") or {}
     ext = {}
     if md.get("externalProvider") and md.get("externalSlug"):
         ext[md["externalProvider"]] = md["externalSlug"]
+    if md.get("eventId") and m.get("automationType") == "sports":
+        ext["polymarket_event"] = str(md["eventId"])       # sports markets carry Polymarket's event id
     tok = m.get("tokens") or {}
     oracle = m.get("priceOracleMetadata") or {}
     group = m.get("group") or {}
@@ -51,7 +62,7 @@ def parse_market(m):
         parent_id=m.get("groupSlug") or group.get("slug"),
         parent_title=group.get("title"),
         series=m.get("stableSlug"),
-        outcomes=["Up", "Down"] if "up or down" in (m.get("title") or "").lower() else ["Yes", "No"],
+        outcomes=_outcomes(m),
         token_ids=[str(tok.get("yes", "")), str(tok.get("no", ""))],
         open_ts_ms=iso_to_ms(m.get("startAt")) or iso_to_ms(m.get("createdAt")),
         close_ts_ms=m.get("expirationTimestamp"),

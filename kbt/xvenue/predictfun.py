@@ -96,7 +96,7 @@ def _source(cat):
     ud = (cat.get("variantDetails") or {}).get("upDown") or {}
     if ud:
         return f"{(ud.get('priceFeedProvider') or '').lower()}:{ud.get('priceFeedSymbol')}:{ud.get('priceFeedId')}"
-    return (cat.get("resolutionProvider") or "").lower() or None
+    return None     # resolutionProvider (e.g. THREE_PO) says who resolves, not where the answer comes from
 
 
 def parse_market(m, cat=None):
