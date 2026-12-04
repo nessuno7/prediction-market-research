@@ -109,3 +109,26 @@ risk:
   max_daily_loss: 50.0
   max_orders_per_minute: 20
   reconcile_s: 30
+
+xvenue:
+  # Cross-venue data clients (kbt/xvenue). Public read endpoints, no keys except Predict.fun.
+  timeout_s: 30
+  retries: 5                    # on 429 / 5xx / connection errors, exponential backoff
+  rates:                        # requests/s per venue, kept well under each venue's published limit
+    polymarket: 20.0            # data-api /v2/trades 300 per 10 s; gamma /events 500 per 10 s
+    limitless: 5.0
+    myriad: 2.5                 # 30 per 10 s without a key
+    kalshi: 8.0
+    predictfun: 5.0
+  urls:
+    polymarket_gamma: https://gamma-api.polymarket.com
+    polymarket_data: https://data-api.polymarket.com
+    polymarket_clob: https://clob.polymarket.com
+    limitless: https://api.limitless.exchange
+    myriad: https://api-v2.myriadprotocol.com
+    kalshi: https://api.elections.kalshi.com/trade-api/v2
+    predictfun: https://api.predict.fun/v1
+  # Limitless "new venue" taker fee = rate * (1 - p) * shares * p (docs, Dec 2026). Not reported per trade.
+  limitless_taker_rate: 0.05
+  # Predict.fun fallback base rate when a market has no feeRateBps (docs' worked examples use 2%).
+  predictfun_default_fee_bps: 200

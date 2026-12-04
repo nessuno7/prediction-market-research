@@ -10,7 +10,7 @@ instead of silently falling back to a default.
 """
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
 
 import yaml
 
@@ -146,6 +146,16 @@ class Risk:
 
 
 @dataclass(frozen=True)
+class XVenue:
+    timeout_s: float
+    retries: int
+    rates: Dict[str, float]
+    urls: Dict[str, str]
+    limitless_taker_rate: float
+    predictfun_default_fee_bps: float
+
+
+@dataclass(frozen=True)
 class Config:
     paths: Paths
     market: Market
@@ -159,6 +169,7 @@ class Config:
     backtest: Backtest
     strategy: Strategy
     risk: Risk
+    xvenue: XVenue
 
 
 def _build(cls, data, where):
