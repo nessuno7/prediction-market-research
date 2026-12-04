@@ -196,6 +196,24 @@ def get_book(market, outcome=0):
     return Book(VENUE, market.market_id, outcome, bids, asks, int(ts) if ts else None)
 
 
+def get_books(markets, chunk=100):
+    """Books for both outcomes of every market, from batched POST /books calls: [Book, ...]."""
+    want = {tok: (m, i) for m in markets for i, tok in enumerate(m.token_ids) if tok}
+    toks = list(want)
+    out = []
+    for k in range(0, len(toks), chunk):
+        js = _c().post(f"{url('polymarket_clob')}/books", [{"token_id": t} for t in toks[k:k + chunk]])
+        for b in js or []:
+            hit = want.get(str(b.get("asset_id")))
+            if not hit:
+                continue
+            bids, asks = sort_levels(((l["price"], l["size"]) for l in b.get("bids") or []),
+                                     ((l["price"], l["size"]) for l in b.get("asks") or []))
+            ts = b.get("timestamp")
+            out.append(Book(VENUE, hit[0].market_id, hit[1], bids, asks, int(ts) if ts else None))
+    return out
+
+
 def get_price_history(market, outcome=0, interval="1d", bucket_seconds=60, **params):
     """[(ts_ms, price)] from Data API v2 /prices-history."""
     js = _c().get(f"{url('polymarket_data')}/v2/prices-history",

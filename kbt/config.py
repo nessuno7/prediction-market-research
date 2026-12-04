@@ -146,6 +146,20 @@ class Risk:
 
 
 @dataclass(frozen=True)
+class XRecorder:
+    tiers: Tuple[str, ...]
+    refresh_s: float
+    fast_refresh_s: float
+    fast_max_duration_s: float
+    fast_interval_s: float
+    slow_interval_s: float
+    pre_open_s: float
+    batch: int
+    levels: int
+    flush_s: float
+
+
+@dataclass(frozen=True)
 class XVenue:
     timeout_s: float
     retries: int
@@ -153,6 +167,7 @@ class XVenue:
     urls: Dict[str, str]
     limitless_taker_rate: float
     predictfun_default_fee_bps: float
+    recorder: XRecorder
 
 
 @dataclass(frozen=True)

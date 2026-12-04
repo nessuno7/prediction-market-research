@@ -1,5 +1,10 @@
-"""Paced, retrying JSON GETs. One client per venue, built from config.yaml `xvenue`."""
+"""Paced, retrying JSON requests. One client per venue, built from config.yaml `xvenue`.
+
+Clients are shared between threads (the recorder polls venues in parallel); the pacer is locked so a
+venue's rate holds across threads.
+"""
 import functools
+import threading
 import time
 
 import requests
@@ -20,6 +25,7 @@ class HTTPError(RuntimeError):
 class Client:
     def __init__(self, rate, timeout_s=30, retries=5, headers=None):
         self.pacer = Pacer(rate)
+        self._lock = threading.Lock()
         self.timeout = timeout_s
         self.retries = retries
         self.s = requests.Session()
@@ -27,12 +33,22 @@ class Client:
         if headers:
             self.s.headers.update(headers)
 
+    def _wait(self):
+        with self._lock:
+            self.pacer.wait()
+
     def get(self, url, params=None):
         params = {k: v for k, v in (params or {}).items() if v is not None}
+        return self._request("GET", url, params=params)
+
+    def post(self, url, json_body):
+        return self._request("POST", url, json=json_body)
+
+    def _request(self, method, url, **kw):
         for attempt in range(self.retries):
-            self.pacer.wait()
+            self._wait()
             try:
-                r = self.s.get(url, params=params, timeout=self.timeout)
+                r = self.s.request(method, url, timeout=self.timeout, **kw)
             except requests.RequestException:
                 if attempt == self.retries - 1:
                     raise

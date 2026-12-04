@@ -131,3 +131,15 @@ xvenue:
   limitless_taker_rate: 0.05
   # Predict.fun fallback base rate when a market has no feeRateBps (docs' worked examples use 2%).
   predictfun_default_fee_bps: 200
+  # Order-book recorder (python -m kbt.xvenue.recorder): both venues' books for same-source pairs.
+  recorder:
+    tiers: [A, A-sports]          # survey tiers to record (kbt/xvenue/survey.py)
+    refresh_s: 300                # full relisting of Limitless (and Predict.fun) markets
+    fast_refresh_s: 30            # re-check each short series' current market, to catch opens
+    fast_max_duration_s: 3600     # markets this short (5m/15m/hourly) are polled at fast_interval_s
+    fast_interval_s: 5
+    slow_interval_s: 60           # daily markets and sports
+    pre_open_s: 120               # start polling short markets this long before they open
+    batch: 5                      # pairs fetched together (both venues at once), keeps the two books close in time
+    levels: 5                     # book depth stored per side
+    flush_s: 10                   # write buffered rows this often
