@@ -2,7 +2,7 @@
 
 One module per venue, all with the same functions and the same normalized records:
 
-    from kbt.xvenue import polymarket, limitless, myriad, kalshi, predictfun
+    from kbt.xvenue import polymarket, limitless, myriad, predictfun
 
     m = polymarket.get_market("btc-updown-15m-1796356800")   # -> Market
     for t in polymarket.iter_trades(m, max_pages=1): ...      # -> Trade, newest first
@@ -16,7 +16,7 @@ Outcome index 0 is always the YES / Up side and 1 the NO / Down side.
 """
 from kbt.xvenue.models import Book, Market, Trade
 
-VENUES = ("polymarket", "limitless", "myriad", "kalshi", "predictfun")
+VENUES = ("polymarket", "limitless", "myriad", "predictfun")
 
 
 def venue_module(name):

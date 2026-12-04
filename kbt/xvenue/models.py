@@ -9,9 +9,9 @@ class Market:
     """One binary market (the tradable unit) on one venue.
 
     market_id   the key the venue's REST routes take (Polymarket: conditionId, Limitless: slug,
-                Myriad: "id:networkId", Kalshi: ticker, Predict.fun: integer id as str)
+                Myriad: slug, Predict.fun: integer id as str)
     series      recurring-market key when the venue has one (Polymarket series slug, Limitless
-                stableSlug, Kalshi series_ticker, Predict.fun seriesSlug), else None
+                stableSlug, Predict.fun seriesSlug), else None
     fee         venue-specific fee parameters, read from the API (see kbt.xvenue.fees)
     external    links the venue itself publishes to the same market elsewhere,
                 e.g. {"polymarket": "btc-updown-15m-1796356800"}

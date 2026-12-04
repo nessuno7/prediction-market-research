@@ -1,7 +1,7 @@
 """Offline tests for kbt.xvenue: fee formulas and parsing of recorded API payloads (Dec 2026)."""
 import pytest
 
-from kbt.xvenue import fees, kalshi, limitless, myriad, polymarket
+from kbt.xvenue import fees, limitless, myriad, polymarket
 from kbt.xvenue.models import Market, flip_levels, iso_to_ms, sort_levels
 
 # ---------- fees ----------
@@ -37,11 +37,6 @@ def test_myriad_fee_uses_per_cent_array():
 def test_predictfun_fee():
     assert fees.predictfun(100, 0.30, {"taker_bps": 200}) == pytest.approx(0.6)
     assert fees.predictfun(100, 0.70, {"taker_bps": 200}) == pytest.approx(0.6)
-
-
-def test_kalshi_fee_reuses_kbt_fees():
-    # 0.07 * 100 * 0.5 * 0.5 = 1.75, rounded up to the cent
-    assert fees.kalshi(100, 0.5, {"multiplier": 1.0}) == pytest.approx(1.75)
 
 
 def test_taker_fee_guards():
@@ -145,19 +140,6 @@ def test_myriad_parse_market_and_trade():
     t = myriad.parse_trade({"price": "0.98", "amount": "1.11160000", "side": "sell", "outcome": 1,
                             "txHash": "0x69", "timestamp": 1794554663, "fees": {"total": "0.00076256"}}, m)
     assert t.fee == pytest.approx(0.00076256) and t.fee_est == pytest.approx(0.00076256, rel=1e-4)
-
-
-def test_kalshi_parse_market_and_trade():
-    raw = {"ticker": "KXBTC15M-26DEC032315-15", "event_ticker": "KXBTC15M-26DEC032315",
-           "title": "BTC price up in next 15 mins?", "open_time": "2026-12-04T04:00:00Z",
-           "close_time": "2026-12-04T04:15:00Z", "status": "active"}
-    m = kalshi.parse_market(raw, {"ticker": "KXBTC15M", "fee_multiplier": 1, "fee_type": "quadratic"})
-    assert m.series == "KXBTC15M" and m.close_ts_ms - m.open_ts_ms == 900_000
-    t = kalshi.parse_trade({"ticker": m.market_id, "created_time": "2026-12-04T04:13:51.117Z",
-                            "taker_outcome_side": "no", "yes_price_dollars": "0.0010",
-                            "no_price_dollars": "0.9990", "count_fp": "250.00", "trade_id": "x"}, m)
-    assert (t.outcome, t.price, t.size, t.side) == (1, 0.999, 250.0, "buy")
-    assert t.fee_est == pytest.approx(0.02)   # 0.07*250*0.999*0.001 = 0.0175 -> rounded up to 0.02
 
 
 def test_market_to_row_drops_raw():

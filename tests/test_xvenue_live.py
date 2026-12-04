@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from kbt.xvenue import kalshi, limitless, myriad, polymarket, predictfun
+from kbt.xvenue import limitless, myriad, polymarket, predictfun
 
 pytestmark = pytest.mark.skipif(os.environ.get("XV_LIVE") != "1", reason="set XV_LIVE=1 to hit live APIs")
 
@@ -76,16 +76,6 @@ def test_myriad_trades_report_fees_matching_formula():
         assert t.fee == pytest.approx(t.fee_est, rel=1e-3, abs=1e-8)
     _check_book(myriad.get_book(m, 0))
     assert len({x.market_id for x in myriad.iter_markets(max_pages=1)}) > 0
-
-
-def test_kalshi_btc15m():
-    ms = list(kalshi.iter_markets("KXBTC15M", status="settled", max_pages=1, page_size=20))
-    closed = [x for x in ms if x.close_ts_ms and x.close_ts_ms <= NOW * 1000]
-    assert closed, "no finished KXBTC15M market in the first page"
-    m = max(closed, key=lambda x: x.close_ts_ms)
-    assert m.series == "KXBTC15M" and m.close_ts_ms - m.open_ts_ms == 900_000
-    _check_trades(list(kalshi.iter_trades(m, max_pages=1, page_size=100)), m)
-    _check_book(kalshi.get_book(m, 0))
 
 
 @pytest.mark.skipif(not predictfun.has_key(), reason="PREDICT_FUN_API_KEY not set")

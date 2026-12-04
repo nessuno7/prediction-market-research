@@ -9,7 +9,6 @@ so a rate change on the venue flows through without editing this file.
                  legacy CLOB/AMM fees are not formula-based -> None
     Myriad       taker_fee_bps_array[cent] / 1e4 * shares * p     (the array is the venue's own
                  1.5% * min(p, 1 - p) / 0.5 curve, one entry per cent); Myriad also reports the fee
-    Kalshi       kbt.fees.taker_fee (0.07 * C * P * (1 - P), rounded up per order) * fee_multiplier
     Predict.fun  fee_bps / 1e4 * min(p, 1 - p) * shares
 """
 import math
@@ -50,14 +49,6 @@ def myriad(shares, price, fee):
     return bps / 1e4 * shares * price
 
 
-def kalshi(shares, price, fee):
-    """fee = Market.fee for a Kalshi market: {"multiplier"}. Uses config.yaml `fees` (kbt.fees)."""
-    from kbt import fees as kfees
-    from kbt.xvenue.http import cfg
-
-    return kfees.taker_fee(shares, price, cfg().fees) * fee.get("multiplier", 1.0)
-
-
 def predictfun(shares, price, fee):
     """fee = Market.fee for a Predict.fun market: {"taker_bps"}."""
     return fee["taker_bps"] / 1e4 * min(price, 1 - price) * shares
@@ -66,7 +57,7 @@ def predictfun(shares, price, fee):
 def taker_fee(venue, shares, price, fee):
     """Dispatch by venue name. Returns None when the fee can't be computed from public data."""
     fn = {"polymarket": polymarket, "limitless": limitless, "myriad": myriad,
-          "kalshi": kalshi, "predictfun": predictfun}[venue]
+          "predictfun": predictfun}[venue]
     if shares <= 0 or not (0 <= price <= 1) or math.isnan(price):
         return 0.0
     return fn(shares, price, fee)
