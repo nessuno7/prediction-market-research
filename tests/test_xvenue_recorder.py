@@ -1,5 +1,6 @@
 """Offline tests for kbt.xvenue.recorder: rows, scheduling, the writer, and a poll with fake venues."""
 import gzip
+from collections import Counter
 from types import SimpleNamespace
 
 import pandas as pd
@@ -191,3 +192,21 @@ def test_search_polymarket_picks_exact_team(monkeypatch):
     monkeypatch.setattr(r, "event_markets", lambda slug: markets)
     assert match.search_polymarket(myr(title="Will FC Cincinnati win the 2026 MLS Cup?"), r).market_id == "0x1"
     assert match.search_polymarket(myr(title="Will Austin FC win the 2026 MLS Cup?"), r) is None
+
+
+def test_fast_first_and_batch_per_venue(rec):
+    t0 = T0 / 1000
+    for i in range(7):                                    # a backlog of slow Predict.fun pairs, long overdue
+        w = watch(86400)
+        w.pair.other = Market(**{**w.pair.other.__dict__, "venue": "predictfun", "market_id": f"pf{i}"})
+        w.next_due = t0 - 1000 + i
+        rec.watches[w.pair_id] = w
+    for i in range(2):                                    # two fast Limitless pairs, just due
+        w = watch(900)
+        w.pair.other.market_id = f"f{i}"
+        w.next_due = t0
+        rec.watches[w.pair_id] = w
+    due = rec.due(t0 + 1)
+    assert [w.fast for w in due[:2]] == [True, True] and not due[2].fast
+    batch = rec.next_batch(t0 + 1)
+    assert Counter(w.pair.other.venue for w in batch) == {"limitless": 2, "predictfun": RC.batch}

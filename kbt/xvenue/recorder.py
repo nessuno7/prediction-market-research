@@ -15,9 +15,10 @@ Predict.fun needs PREDICT_FUN_API_KEY (mainnet); without it, it is skipped.
                        Myriad order-book sports markets, match new ones, keep the target tiers
                        every fast_refresh_s: ask each short Limitless series (5m/15m/hourly) for its current
                        market, so a new market is picked up within seconds of opening
-    main loop          polls due pairs `batch` at a time: one batched POST /books for the Polymarket side and
-                       one GET per market on the other venue, all in parallel, so both books are fetched
-                       within about a second of each other
+    main loop          polls due pairs, up to `batch` per other venue at a time (fast pairs first): one batched
+                       POST /books for the Polymarket side and one GET per market on the other venues, all in
+                       parallel, so both books are fetched within about a second of each other. When there
+                       are more slow pairs than a venue's rate allows, their interval stretches.
                        short markets (<= fast_max_duration_s) every fast_interval_s, from pre_open_s before
                        they open until they close; everything else every slow_interval_s until close
 
@@ -247,7 +248,7 @@ class Recorder:
         self.fast_series = set()           # Limitless stableSlugs of short target series (discovery thread)
         self.stats = Counter()
         self._last_err = None
-        self.pool = ThreadPoolExecutor(max_workers=self.rc.batch + 1)
+        self.pool = ThreadPoolExecutor(max_workers=self.rc.batch * len(BOOK_FETCH) + 1)
         self.predictfun_on = predictfun.has_key()
         if self.predictfun_on:
             predictfun.set_network("mainnet")
@@ -347,9 +348,21 @@ class Recorder:
         return gone
 
     def due(self, now_s, limit=None):
+        """Due, live watches: fast ones first (a backlog of slow pairs must not delay them), then oldest due."""
         ws = sorted((w for w in self.watches.values()
-                     if w.next_due <= now_s and w.live(now_s, self.rc.pre_open_s)), key=lambda w: w.next_due)
+                     if w.next_due <= now_s and w.live(now_s, self.rc.pre_open_s)),
+                    key=lambda w: (not w.fast, w.next_due))
         return ws[:limit] if limit else ws
+
+    def next_batch(self, now_s):
+        """Up to `batch` due watches per other venue, so every venue works at its own rate in parallel."""
+        out, per = [], Counter()
+        for w in self.due(now_s):
+            v = w.pair.other.venue
+            if per[v] < self.rc.batch:
+                per[v] += 1
+                out.append(w)
+        return out
 
     def interval(self, w):
         return self.rc.fast_interval_s if w.fast else self.rc.slow_interval_s
@@ -443,7 +456,7 @@ class Recorder:
                     shown = ", ".join(w.pair_id for w in added[:3]) + (" ..." if len(added) > 3 else "")
                     self.log(f"+{len(added)} pairs ({sum(w.fast for w in added)} fast): {shown}")
                 self.prune(now)
-                ws = self.due(now, self.rc.batch)
+                ws = self.next_batch(now)
                 if ws:
                     self.writer.add_rows(self.poll(ws))
                 else:
