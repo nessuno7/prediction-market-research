@@ -1,18 +1,18 @@
-"""Order-book recorder for same-source pairs: Polymarket against Limitless, Predict.fun and Myriad.
+"""REST-polling order-book recorder for same-source pairs: Polymarket against Limitless (and Predict.fun).
 
     python -m kbt.xvenue.recorder                    # run until Ctrl+C
     python -m kbt.xvenue.recorder --duration 600     # ten minutes
     python -m kbt.xvenue.recorder --once             # one pass over every live pair, then exit
+    python -m kbt.xvenue.recorder --tiers A --venues limitless --skip-crypto
+                                                     # phase 1 (XVENUE_PLAN.md): daily stocks/gold only;
+                                                     # crypto runs on WebSocket (kbt.xvenue.stream)
 
-What it records: every pair whose tier is in config.yaml `xvenue.recorder.tiers`. Pairs come from
-kbt.xvenue.match (venue-published links) and tiers from kbt.xvenue.survey.tier, plus one recorder tier:
-    myriad-sports   every Myriad sports market (topic "Sports"/"Esports") paired with Polymarket, whatever its
-                    survey tier except C (outright mismatch). Myriad's team resolves these by hand, so the
-                    two venues could settle differently; unlinked ones are matched by title search.
-Predict.fun needs PREDICT_FUN_API_KEY (mainnet); without it, it is skipped.
+What it records: every pair whose survey tier is in config.yaml `xvenue.recorder.tiers` (or --tiers).
+Pairs come from kbt.xvenue.match (venue-published links) and tiers from kbt.xvenue.survey.tier.
+Predict.fun needs PREDICT_FUN_API_KEY (mainnet) and has 25,000+ open markets; leave it out with --venues.
 
-    discovery thread   every refresh_s: list Limitless clob/group markets, Predict.fun (mainnet only) and
-                       Myriad order-book sports markets, match new ones, keep the target tiers
+    discovery thread   every refresh_s: list Limitless clob/group markets (and Predict.fun),
+                       match new ones, keep the target tiers
                        every fast_refresh_s: ask each short Limitless series (5m/15m/hourly) for its current
                        market, so a new market is picked up within seconds of opening
     main loop          polls due pairs, up to `batch` per other venue at a time (fast pairs first): one batched
@@ -26,7 +26,7 @@ Output (git-ignored, under data/xvenue/books/):
     pairs.csv                   one row per pair, written when first seen: ids, tokens, flip, tier, times, fees
     <UTC date>/books.csv.gz     one row per book: recv_ms, req_ms, venue_ts_ms, pair_id, venue, market_id,
                                 outcome, n_bids, n_asks, bid_px_1, bid_sz_1, ..., ask_px_1, ask_sz_1, ...
-                                Polymarket and Myriad rows come in pairs (outcome 0 and 1, separate books).
+                                Polymarket rows come in pairs (outcome 0 and 1, separate books).
                                 Limitless and Predict.fun publish one book (outcome 0); outcome 1 is its mirror
                                 (models.flip_levels). `flip` in pairs.csv says the other venue's outcome 0 is
                                 Polymarket's outcome 1.
@@ -47,15 +47,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kbt.xvenue import limitless, match, myriad, polymarket, predictfun, survey
+from kbt.xvenue import limitless, match, polymarket, predictfun, survey
 from kbt.xvenue.http import cfg, xcfg
 from kbt.xvenue.models import iso_to_ms
 
 # other venue -> function returning that market's books
 BOOK_FETCH = {"limitless": lambda m: [limitless.get_book(m, 0)],
-              "predictfun": lambda m: [predictfun.get_book(m, 0)],
-              "myriad": lambda m: [myriad.get_book(m, 0), myriad.get_book(m, 1)]}
-MYRIAD_SPORTS_TOPICS = {"Sports", "Esports"}
+              "predictfun": lambda m: [predictfun.get_book(m, 0)]}
+CRYPTO_ASSETS = {"btc", "eth", "sol", "xrp", "doge", "bnb"}
 MAX_CONSEC_ERRORS = 10
 PAIR_COLS = ["pair_id", "first_seen_ms", "family", "recurrence", "tier", "relation", "flip", "fast",
              "pm_market", "pm_slug", "pm_token_0", "pm_token_1", "pm_outcomes", "pm_open_ms", "pm_close_ms",
@@ -156,24 +155,15 @@ class Watch:
         return not (self.fast and op and now_s * 1000 < op - pre_open_s * 1000)
 
 
-def is_myriad_sports(m):
-    return m.venue == "myriad" and bool(MYRIAD_SPORTS_TOPICS & set(m.raw.get("topics") or []))
-
-
-def target_tier(pair):
-    """survey.tier, except Myriad sports pairs, which are 'myriad-sports' unless they outright mismatch."""
-    t = survey.tier(pair)
-    if is_myriad_sports(pair.other) and t != "C":
-        return "myriad-sports"
-    return t
+def is_crypto(pair):
+    return match.updown_asset(pair.other) in CRYPTO_ASSETS or match.updown_asset(pair.pm) in CRYPTO_ASSETS
 
 
 def make_watch(pair, tier_, rc):
     """Short price windows (5m/15m/hourly) are fast. Games are not: Polymarket's window for a game runs from
     kickoff, but it trades for days before, so it is polled slowly from listing to close."""
     d = duration_s(pair)
-    fast = (d is not None and d <= rc.fast_max_duration_s and not survey.is_sports(pair)
-            and not is_myriad_sports(pair.other))
+    fast = d is not None and d <= rc.fast_max_duration_s and not survey.is_sports(pair)
     return Watch(pair, tier_, fast=fast)
 
 
@@ -237,7 +227,7 @@ def _timed(fn, *args):
 
 
 class Recorder:
-    def __init__(self, out_dir=None, rc=None, log=print, tiers=None):
+    def __init__(self, out_dir=None, rc=None, log=print, tiers=None, venues=None, skip_crypto=False):
         self.rc = rc or rcfg()
         self.tiers = tuple(tiers or self.rc.tiers)
         self.log = log or (lambda *_: None)
@@ -249,7 +239,9 @@ class Recorder:
         self.stats = Counter()
         self._last_err = None
         self.pool = ThreadPoolExecutor(max_workers=self.rc.batch * len(BOOK_FETCH) + 1)
-        self.predictfun_on = predictfun.has_key()
+        self.venues = set(venues or ("limitless", "predictfun"))
+        self.skip_crypto = skip_crypto
+        self.predictfun_on = "predictfun" in self.venues and predictfun.has_key()
         if self.predictfun_on:
             predictfun.set_network("mainnet")
 
@@ -257,12 +249,11 @@ class Recorder:
 
     def list_markets(self):
         out = []
-        for tt in ("clob", "group"):          # amm markets have no order book
-            out += list(limitless.iter_markets(trade_type=tt))
+        if "limitless" in self.venues:
+            for tt in ("clob", "group"):          # amm markets have no order book
+                out += list(limitless.iter_markets(trade_type=tt))
         if self.predictfun_on:
             out += list(predictfun.iter_markets(status="OPEN"))
-        if "myriad-sports" in self.tiers:
-            out += [m for m in myriad.iter_markets(state="open", trading_model="ob") if is_myriad_sports(m)]
         return out
 
     def consider(self, markets, resolver):
@@ -277,7 +268,7 @@ class Recorder:
                 self.seen.add(key)
                 continue
             try:
-                p = match.match_market(m, resolver, search=is_myriad_sports(m))
+                p = match.match_market(m, resolver)
             except Exception as e:           # a transient API error: try again on the next refresh
                 self.stats["match_errors"] += 1
                 self._last_err = f"{key}: {e}"
@@ -285,8 +276,8 @@ class Recorder:
             self.seen.add(key)
             if p is None:
                 continue
-            t = target_tier(p)
-            if t not in self.tiers:
+            t = survey.tier(p)
+            if t not in self.tiers or (self.skip_crypto and is_crypto(p)):
                 continue
             w = make_watch(p, t, self.rc)
             if w.fast and m.venue == "limitless" and m.series:
@@ -422,7 +413,7 @@ class Recorder:
 
     def run(self, duration_s=None, once=False, status_every_s=60):
         if not self.predictfun_on:
-            self.log("predict.fun: no PREDICT_FUN_API_KEY, recording Limitless pairs only (testnet books are not real)")
+            self.log("predict.fun off (not in --venues, or no PREDICT_FUN_API_KEY): Limitless pairs only")
         try:
             if once:
                 resolver = match.Resolver()
@@ -479,9 +470,12 @@ def main(argv=None):
     ap.add_argument("--once", action="store_true", help="poll every live pair once and exit")
     ap.add_argument("--out", type=Path, help="output folder (default data/xvenue/books)")
     ap.add_argument("--tiers", help="comma-separated tiers (default from config.yaml)")
+    ap.add_argument("--venues", help="comma-separated: limitless,predictfun (default both)")
+    ap.add_argument("--skip-crypto", action="store_true", help="leave crypto pairs to kbt.xvenue.stream")
     a = ap.parse_args(argv)
     tiers = [t.strip() for t in a.tiers.split(",")] if a.tiers else None
-    Recorder(a.out, tiers=tiers).run(a.duration, a.once)
+    venues = [v.strip() for v in a.venues.split(",")] if a.venues else None
+    Recorder(a.out, tiers=tiers, venues=venues, skip_crypto=a.skip_crypto).run(a.duration, a.once)
 
 
 if __name__ == "__main__":

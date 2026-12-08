@@ -159,18 +159,18 @@ def myr(**kw):
     return Market(**d)
 
 
-def test_myriad_sports_tier_and_slow():
-    pm_mls = Market(venue="polymarket", market_id="0xmls", title="MLS Cup Winner 2026 [Charlotte FC]",
-                    outcomes=["Yes", "No"], open_ts_ms=T0, close_ts_ms=T0 + 30 * 86_400_000,
-                    rules="This market resolves to Yes if Charlotte FC wins the 2026 MLS Cup final.",
-                    raw={"question": "Will Charlotte FC win the 2026 MLS Cup?"})
-    rel, flip, checks, issues = match.compare(pm_mls, myr())
-    p = match.Pair(pm_mls, myr(), "published_link", rel, flip, checks, issues)
-    assert recorder.target_tier(p) == "myriad-sports"
-    assert not recorder.make_watch(p, "myriad-sports", RC).fast
-    other = myr(raw={"topics": ["Economy"]})
-    rel, flip, checks, issues = match.compare(pm_mls, other)
-    assert recorder.target_tier(match.Pair(pm_mls, other, "published_link", rel, flip, checks, issues)) != "myriad-sports"
+def test_skip_crypto_keeps_daily_stocks(rec, monkeypatch):
+    rec.skip_crypto = True
+    monkeypatch.setattr(recorder, "now_ms", lambda: T0)
+    spy_pm = pm(close_s=86400, market_id="0xspy", slug="spy-up-or-down-on-december-4-2026",
+                title="SPY Up or Down on December 4?", raw={"_series": {"slug": "spy-daily-up-down"}})
+    spy_lim = lim(close_s=86400, market_id="spy-daily", slug="spy-daily-up-or-down-p-1", title="SPY Up or Down - Daily",
+                  series="spy-daily-price", raw={"automationType": "lumy", "priceOracleMetadata": {"ticker": "SPY"}})
+    btc_lim = lim(raw={"automationType": "lumy", "priceOracleMetadata": {"ticker": "BTC"}})
+    found = {"spy-daily": spy_pm, "btc-15m-1": pm()}
+    monkeypatch.setattr(match, "find_polymarket", lambda m, r=None: (found[m.market_id], "published_link"))
+    assert rec.consider([btc_lim, spy_lim], None) == 1
+    assert rec.pending.get_nowait().pair.other.market_id == "spy-daily"
 
 
 def test_title_distance_rejects_other_team_and_numbers():

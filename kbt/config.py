@@ -160,6 +160,19 @@ class XRecorder:
 
 
 @dataclass(frozen=True)
+class XStream:
+    levels: int
+    pre_open_s: float
+    post_close_s: float
+    discovery_s: float
+    relist_s: float
+    retry_missing_s: float
+    flush_s: float
+    limitless_series: Tuple[str, ...]
+    risky_assets: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class XVenue:
     timeout_s: float
     retries: int
@@ -168,6 +181,7 @@ class XVenue:
     limitless_taker_rate: float
     predictfun_default_fee_bps: float
     recorder: XRecorder
+    stream: XStream
 
 
 @dataclass(frozen=True)

@@ -22,3 +22,7 @@ dependencies:
   - websockets=16.1.1
   - pycryptodome
   - python-dotenv
+  - aiohttp=3.14.5
+  - pip
+  - pip:
+      - python-socketio[asyncio_client]==5.19.0   # Limitless Socket.IO feed (kbt/xvenue/stream.py)
