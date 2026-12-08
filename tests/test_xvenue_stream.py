@@ -87,7 +87,13 @@ def test_messages_update_books_and_log_opportunities(st):
         {"asset_id": "111", "price": "0.53", "size": "0", "side": "BUY"},
         {"asset_id": "111", "price": "0.50", "size": "5", "side": "BUY"},
         {"asset_id": "222", "price": "0.47", "size": "0", "side": "SELL"}]}), 1004)
-    assert len(st.books_sink.buf) == 3 and len(st.opps_sink.buf) == 1   # gap closed: no new opportunity
+    assert len(st.books_sink.buf) == 3 and len(st.opps_sink.buf) == 2   # gap closed: one closing row
+    assert st.opps_sink.buf[1]["shares"] == 0 and st.opps_sink.buf[1]["unit_edge"] is None
+    assert not st.open_opps
+    st.handle_limitless_book({"marketSlug": "btc-5m", "version": 8, "timestamp": "2026-12-04T00:00:02.000Z",
+                              "orderbook": {"bids": [{"price": 0.48, "size": 100_000_000}],
+                                            "asks": [{"price": 0.50, "size": 10_000_000}]}}, 1005)
+    assert len(st.opps_sink.buf) == 2                                    # still closed: nothing logged
     st.handle_polymarket(json.dumps({"event_type": "last_trade_price", "asset_id": "222", "price": "0.47",
                                      "size": "5", "side": "BUY", "timestamp": "1005", "fee_rate_bps": "0",
                                      "transaction_hash": "0x1"}), 1006)
@@ -159,3 +165,33 @@ def test_discovery_builds_slugs_from_the_clock(monkeypatch):
     assert "btc-up-or-down-5-min-1796357100" in asked and "btc-hourly-price" in asked
     asked.clear()
     assert d.run_once() == [] and asked == []              # matched ones are skipped, 404s wait retry_missing_s
+
+
+def test_no_opportunities_after_close(st):
+    st.add_members(group())
+    after = T0 + 300_000
+    pm_book = {"event_type": "book", "asset_id": "111", "timestamp": "1", "hash": "h",
+               "bids": [{"price": "0.53", "size": "30"}], "asks": [{"price": "0.54", "size": "100"}]}
+    lim = {"marketSlug": "btc-5m", "version": 7, "timestamp": "2026-12-04T00:00:01.000Z",
+           "orderbook": {"bids": [{"price": 0.49, "size": 100_000_000}],
+                         "asks": [{"price": 0.50, "size": 10_000_000}]}}
+    st.handle_polymarket(json.dumps(pm_book), after - 2)
+    st.handle_limitless_book(lim, after - 1)
+    assert len(st.opps_sink.buf) == 1                      # open while both markets trade
+    st.handle_polymarket(json.dumps({**pm_book, "bids": [{"price": "0.99", "size": "9"}]}), after)
+    assert len(st.opps_sink.buf) == 2 and st.opps_sink.buf[1]["shares"] == 0   # closed at the market close
+    st.handle_limitless_book({**lim, "version": 8}, after + 5)
+    assert len(st.opps_sink.buf) == 2 and len(st.books_sink.buf) == 3          # books still recorded
+
+
+def test_deep_level_change_skips_top_rebuild():
+    b = stream.LocalBook("polymarket", "m")
+    b.replace([(0.50, 1), (0.49, 1), (0.48, 1)], [(0.51, 1), (0.52, 1), (0.53, 1)], 1)
+    assert b.changed(2)
+    b.set_level("bid", 0.40, 5, 2)                         # behind the 2 shown bids
+    b.set_level("ask", 0.60, 5, 2)
+    assert not b.dirty and not b.changed(2)
+    b.set_level("bid", 0.49, 3, 3)                         # a shown level
+    assert b.changed(2) and b.last_top[0] == ((0.50, 1), (0.49, 3))
+    b.set_level("bid", 0.50, 0, 4)                         # removing the best pulls 0.48 into view
+    assert b.changed(2) and b.last_top[0] == ((0.49, 3), (0.48, 1))

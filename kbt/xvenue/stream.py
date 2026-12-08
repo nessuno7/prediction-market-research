@@ -33,8 +33,9 @@ book is the mirror: NO ask = 1 - YES bid; checked on Polymarket, where both are 
                                 window, created times, fees
     <UTC date>/books.csv.gz     top `levels` bids and asks of a market, written only when one of them changes
     <UTC date>/trades.csv.gz    Polymarket public trades (both tokens; outcome says which)
-    <UTC date>/opps.csv.gz      every evaluation where buying YES on one venue and NO on the other costs
-                                less than $1 after taker fees on both legs (walked through the stored depth)
+    <UTC date>/opps.csv.gz      opportunities where buying YES on one venue and NO on the other costs less
+                                than $1 after taker fees on both legs (walked through the stored depth):
+                                one row when it opens, one per change of prices/size, one (shares 0) at close
     <UTC date>/oracle.csv.gz    Limitless oracle price ticks per market
     <UTC date>/events.csv.gz    connects, disconnects, subscriptions, markets added and dropped
 """
@@ -42,6 +43,7 @@ import argparse
 import asyncio
 import csv
 import gzip
+import heapq
 import itertools
 import json
 import time
@@ -107,10 +109,12 @@ class LocalBook:
         self.venue_ts_ms = None
         self.seq = None
         self.last_top = None
+        self.dirty = True              # False: nothing that could move the top levels changed since last_top
 
     def replace(self, bids, asks, recv_ms, venue_ts_ms=None, seq=None):
         self.bids = {float(p): float(s) for p, s in bids if float(s) > 0}
         self.asks = {float(p): float(s) for p, s in asks if float(s) > 0}
+        self.dirty = True
         self._stamp(recv_ms, venue_ts_ms, seq)
 
     def set_level(self, side, price, size, recv_ms, venue_ts_ms=None, seq=None):
@@ -120,6 +124,14 @@ class LocalBook:
             book[price] = size
         else:
             book.pop(price, None)
+        if not self.dirty and self.last_top is not None:
+            shown = self.last_top[0] if side == "bid" else self.last_top[1]
+            n = self._n
+            # a level strictly behind the last shown one, with the shown levels full, can't change the top
+            deeper = len(shown) >= n and (price < shown[-1][0] if side == "bid" else price > shown[-1][0])
+            self.dirty = not deeper
+        else:
+            self.dirty = True
         self._stamp(recv_ms, venue_ts_ms, seq)
 
     def _stamp(self, recv_ms, venue_ts_ms, seq):
@@ -127,14 +139,20 @@ class LocalBook:
         self.venue_ts_ms = venue_ts_ms
         self.seq = seq
 
+    _n = 0
+
     def top(self, n):
         """(bids best first, asks best first), n levels each, as tuples of (price, size)."""
-        bids = tuple(sorted(self.bids.items(), key=lambda x: -x[0])[:n])
-        asks = tuple(sorted(self.asks.items())[:n])
+        bids = tuple(heapq.nlargest(n, self.bids.items()))
+        asks = tuple(heapq.nsmallest(n, self.asks.items()))
         return bids, asks
 
     def changed(self, n):
         """True (and remembers the new top) when the top n levels differ from the last call."""
+        if not self.dirty and self.last_top is not None:
+            return False
+        self._n = n
+        self.dirty = False
         t = self.top(n)
         if t == self.last_top:
             return False
@@ -277,8 +295,14 @@ class Sink:
     def add(self, row):
         self.buf.append(row)
 
-    def flush(self):
+    def take(self):
         rows, self.buf = self.buf, []
+        return rows
+
+    def flush(self):
+        return self.write(self.take())
+
+    def write(self, rows):
         by_date = {}
         for r in rows:
             by_date.setdefault(utc_date(r["recv_ms"]), []).append(r)
@@ -434,9 +458,10 @@ class Stream:
         self.books: Dict[Tuple[str, str], LocalBook] = {}
         self.pm_assets: Dict[str, Tuple[str, int]] = {}        # token id -> (market id, outcome)
         self.stats = Counter()
+        self.open_opps: Dict[Tuple[str, str, str], tuple] = {}   # (group key, yes venue, no venue) -> last logged
         self.changed = {v: asyncio.Event() for v in ("polymarket", "limitless", "predictfun")}
         self.stop = asyncio.Event()
-        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.pool = ThreadPoolExecutor(max_workers=2)      # discovery (REST) and file writes
 
     # --- bookkeeping ---
 
@@ -508,6 +533,8 @@ class Stream:
         return flip_top(bids, asks) if m.flip else (bids, asks)
 
     def check_group(self, gk, venue, recv_ms):
+        """Re-check every pair of the group that includes `venue`. An opportunity is logged when it opens,
+        whenever its prices or size change, and once more (shares 0) when it closes."""
         g = self.groups.get(gk) or {}
         if venue not in g:
             return
@@ -515,21 +542,41 @@ class Stream:
             if venue not in (va, vb):
                 continue
             ma, mb = g[va], g[vb]
-            ta, tb = self.common_top(ma), self.common_top(mb)
-            if ta is None or tb is None:
-                continue
             group = pair_group(va, vb)
-            for yes_v, no_v, edge, shares, profit, cost, ypx, npx in check_pair(
-                    (va, ta, ma.market.fee), (vb, tb, mb.market.fee)):
-                by, bn = g[yes_v], g[no_v]
-                self.opps_sink.add({
-                    "recv_ms": recv_ms, "group_key": gk, "pair": f"{va}-{vb}", "group": group,
-                    "buy_yes_on": by.member_id, "buy_no_on": bn.member_id, "unit_edge": round(edge, 6),
-                    "shares": round(shares, 4), "profit": round(profit, 6), "cost": round(cost, 6),
-                    "yes_px": ypx, "no_px": npx,
-                    "age_yes_ms": recv_ms - self.books[by.key].recv_ms,
-                    "age_no_ms": recv_ms - self.books[bn.key].recv_ms})
-                self.stats[f"opps_{group}"] += 1
+            # once either market has closed its books are resolution leftovers, not tradable prices
+            trading = all(not m.market.close_ts_ms or recv_ms < m.market.close_ts_ms for m in (ma, mb))
+            ta, tb = self.common_top(ma), self.common_top(mb)
+            if trading and (ta is None or tb is None):
+                continue
+            found = {} if not trading else {
+                (yes_v, no_v): rest for yes_v, no_v, *rest in check_pair((va, ta, ma.market.fee),
+                                                                         (vb, tb, mb.market.fee))}
+            for yes_v, no_v in ((va, vb), (vb, va)):
+                k = (gk, yes_v, no_v)
+                hit = found.get((yes_v, no_v))
+                if hit is None:
+                    if k in self.open_opps:
+                        del self.open_opps[k]
+                        self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, None)
+                    continue
+                edge, shares, profit, cost, ypx, npx = hit
+                sig = (round(edge, 6), round(shares, 4), ypx, npx)
+                if self.open_opps.get(k) == sig:
+                    continue
+                if k not in self.open_opps:
+                    self.stats[f"opps_{group}"] += 1
+                self.open_opps[k] = sig
+                self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, hit)
+
+    def _log_opp(self, gk, va, vb, group, by, bn, recv_ms, hit):
+        edge, shares, profit, cost, ypx, npx = hit if hit else (None, 0.0, 0.0, 0.0, None, None)
+        self.opps_sink.add({
+            "recv_ms": recv_ms, "group_key": gk, "pair": f"{va}-{vb}", "group": group,
+            "buy_yes_on": by.member_id, "buy_no_on": bn.member_id,
+            "unit_edge": None if edge is None else round(edge, 6), "shares": round(shares, 4),
+            "profit": round(profit, 6), "cost": round(cost, 6), "yes_px": ypx, "no_px": npx,
+            "age_yes_ms": recv_ms - self.books[by.key].recv_ms if by.key in self.books else None,
+            "age_no_ms": recv_ms - self.books[bn.key].recv_ms if bn.key in self.books else None})
 
     # --- Polymarket ---
 
@@ -571,46 +618,56 @@ class Stream:
                     self.stats["trades"] += 1
 
     async def run_polymarket(self):
+        """One connection per market: Polymarket drops a connection whose send buffer fills (1013 "slow
+        consumer"), which happens on a single shared connection when the busiest markets burst."""
+        conns: Dict[str, asyncio.Task] = {}
+        try:
+            while not self.stop.is_set():
+                want = {m.market.market_id: tuple(m.market.token_ids[:2]) for m in self.watching("polymarket")}
+                for mid in [k for k in conns if k not in want or conns[k].done()]:
+                    conns.pop(mid).cancel()
+                for mid, toks in want.items():
+                    if mid not in conns and len(toks) == 2:
+                        conns[mid] = asyncio.create_task(self._polymarket_conn(mid, list(toks)))
+                await self._wait_change("polymarket", 5)
+        finally:
+            for t in conns.values():
+                t.cancel()
+
+    async def _polymarket_conn(self, mid, tokens):
         import websockets
 
         backoff = 1
         while not self.stop.is_set():
-            want = {t for m in self.watching("polymarket") for t in m.market.token_ids[:2]}
-            if not want:
-                await self._wait_change("polymarket", 5)
-                continue
             try:
-                async with websockets.connect(PM_WS, ping_interval=None, max_size=None) as ws:
-                    await ws.send(json.dumps({"type": "market", "assets_ids": sorted(want),
-                                              "custom_feature_enabled": True}))
-                    subscribed = set(want)
-                    self.event("polymarket", "connect", f"{len(want)} tokens")
+                async with websockets.connect(PM_WS, ping_interval=None, max_size=None, max_queue=None) as ws:
+                    await ws.send(json.dumps({"type": "market", "assets_ids": tokens, "custom_feature_enabled": True}))
+                    self.event("polymarket", "connect", mid)
                     backoff = 1
-                    last_ping = time.time()
-                    while not self.stop.is_set():
-                        try:
-                            raw = await asyncio.wait_for(ws.recv(), 1.0)
+                    pinger = asyncio.create_task(self._pinger(ws))
+                    try:
+                        async for raw in ws:
                             self.handle_polymarket(raw, now_ms())
-                        except asyncio.TimeoutError:
-                            pass
-                        if time.time() - last_ping >= 10:
-                            await ws.send("PING")
-                            last_ping = time.time()
-                        if self.changed["polymarket"].is_set():
-                            self.changed["polymarket"].clear()
-                            want = {t for m in self.watching("polymarket") for t in m.market.token_ids[:2]}
-                            add, rem = sorted(want - subscribed), sorted(subscribed - want)
-                            if add:
-                                await ws.send(json.dumps({"assets_ids": add, "operation": "subscribe",
-                                                          "custom_feature_enabled": True}))
-                            if rem:
-                                await ws.send(json.dumps({"assets_ids": rem, "operation": "unsubscribe"}))
-                            subscribed = want
+                    finally:
+                        pinger.cancel()
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 self.stats["polymarket_reconnects"] += 1
-                self.event("polymarket", "disconnect", str(e)[:200])
-                await asyncio.sleep(min(backoff, 10))
-                backoff *= 2
+                self.event("polymarket", "disconnect", f"{mid} {str(e)[:180]}")
+            await asyncio.sleep(min(backoff, 10))
+            backoff *= 2
+
+    @staticmethod
+    async def _pinger(ws, every_s=10):
+        try:
+            while True:
+                await asyncio.sleep(every_s)
+                await ws.send("PING")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return          # socket closed: the reader sees it and reconnects
 
     # --- Limitless ---
 
@@ -738,10 +795,13 @@ class Stream:
     # --- loops ---
 
     async def _wait_change(self, venue, timeout):
+        """Wait up to `timeout` for the venue's watch list to change; True (and the flag cleared) if it did."""
         try:
             await asyncio.wait_for(self.changed[venue].wait(), timeout)
         except asyncio.TimeoutError:
-            pass
+            return False
+        self.changed[venue].clear()
+        return True
 
     async def run_discovery(self):
         loop = asyncio.get_running_loop()
@@ -770,16 +830,21 @@ class Stream:
             pass
 
     async def run_writer(self, status_every_s=60):
+        loop = asyncio.get_running_loop()
         last_status = time.time()
         while not self.stop.is_set():
             await self._sleep(self.sc.flush_s)
-            self.flush()
+            batches = [(sink, sink.take()) for sink in self.sinks()]     # swap buffers in the loop thread
+            await loop.run_in_executor(self.pool, lambda: [sink.write(rows) for sink, rows in batches])
             if time.time() - last_status >= status_every_s:
                 self.log(self.status(time.time() - last_status))
                 last_status = time.time()
 
+    def sinks(self):
+        return (self.books_sink, self.trades_sink, self.opps_sink, self.oracle_sink, self.events_sink)
+
     def flush(self):
-        for s in (self.books_sink, self.trades_sink, self.opps_sink, self.oracle_sink, self.events_sink):
+        for s in self.sinks():
             s.flush()
 
     def status(self, window_s):
