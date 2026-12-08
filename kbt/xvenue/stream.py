@@ -2,7 +2,8 @@
 
     python -m kbt.xvenue.stream                   # run until Ctrl+C
     python -m kbt.xvenue.stream --duration 600    # ten minutes
-    python -m kbt.xvenue.stream --no-predictfun   # tier A only
+    python -m kbt.xvenue.stream --predictfun      # also the risky Predict.fun group (off by default:
+                                                  # it settles on a different oracle, so its gaps aren't arbitrage)
 
 Groups (config.yaml xvenue.stream):
     A-crypto      tier A: Limitless crypto series (BTC/ETH 5m and 15m; BTC/ETH/SOL/XRP/DOGE/BNB hourly and
@@ -437,7 +438,7 @@ class Discovery:
 # ---------- the recorder ----------
 
 class Stream:
-    def __init__(self, out_dir=None, sc=None, log=print, predictfun_on=None):
+    def __init__(self, out_dir=None, sc=None, log=print, predictfun_on=False):
         self.sc = sc or scfg()
         self.log = log or (lambda *_: None)
         root = Path(out_dir or cfg().paths.raw_dir.parent / "xvenue" / "stream")
@@ -866,7 +867,7 @@ class Stream:
 
     async def run(self, duration_s=None):
         if not self.predictfun_on:
-            self.log("predict.fun off (no PREDICT_FUN_API_KEY or --no-predictfun): recording tier A only")
+            self.log("predict.fun off (default; --predictfun to add it): recording tier A only")
         self.log(f"recording to {self.root} (Ctrl+C to stop)")
         tasks = [asyncio.create_task(c) for c in (self.run_discovery(), self.run_polymarket(), self.run_limitless(),
                                                    self.run_predictfun(), self.run_writer())]
@@ -890,9 +891,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--duration", type=float, help="seconds to run (default: until Ctrl+C)")
     ap.add_argument("--out", type=Path, help="output folder (default data/xvenue/stream)")
-    ap.add_argument("--no-predictfun", action="store_true", help="tier A only (skip the risky Predict.fun group)")
+    ap.add_argument("--predictfun", action="store_true",
+                    help="also record the risky Predict.fun group (needs PREDICT_FUN_API_KEY)")
     a = ap.parse_args(argv)
-    s = Stream(a.out, predictfun_on=False if a.no_predictfun else None)
+    s = Stream(a.out, predictfun_on=a.predictfun and predictfun.has_key())
     try:
         asyncio.run(s.run(a.duration))
     except KeyboardInterrupt:
