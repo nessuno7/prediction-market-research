@@ -9,6 +9,10 @@ Every smaller venue tells us which Polymarket market it copies, so matching star
 
 When a venue publishes nothing, up/down markets are matched by fields (asset, start, end), because
 Polymarket's 5- and 15-minute slugs are built from them: "{asset}-updown-{N}m-{start_epoch_s}".
+On request (match_market(..., search=True)) any other unlinked market is looked up by its title with
+Polymarket's search (method "title_search"). Titles on these venues follow templates ("Will X win the
+2026 MLS Cup?"), so word overlap alone would pair X with Y; a hit is kept only if, after filler words,
+the two titles differ by at most one word and never by a number, and no other hit is as close.
 
 A link only says the venues think the markets are the same. compare() then checks what decides the
 payout: the time window, which outcome is Yes/Up, the price source, whether the source is averaged
@@ -27,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from kbt.xvenue import polymarket
-from kbt.xvenue.http import HTTPError
+from kbt.xvenue.http import HTTPError, url
 from kbt.xvenue.models import Market
 
 SHORT_S = 86_400              # markets up to a day long must match start and end exactly ...
@@ -36,6 +40,8 @@ LONG_CLOSE_TOL_S = 2 * 86_400 # longer markets: end dates within two days
 
 _FILE_HOSTS = ("amazonaws.com", "cloudfront.net", "static.", "cdn.", "imgur", "googleusercontent")
 RULES_SAME = 0.9             # rules-text similarity counted as "the same rules"
+_FILLER = {"will", "the", "a", "an", "of", "in", "to", "be", "by", "on", "at", "for", "and", "or", "win", "wins",
+           "who", "what", "which", "vs", "v"}
 PRICE_FEEDS = ("chainlink", "pyth", "binance", "coinbase", "cfbenchmarks")
 _PROVIDER_FAMILIES = ("chainlink", "pyth", "binance", "coinbase", "cfbenchmarks", "uma")
 _ASSET_ALIASES = {"bitcoin": "btc", "ethereum": "eth", "solana": "sol", "dogecoin": "doge", "ripple": "xrp"}
@@ -89,10 +95,22 @@ def rules_similarity(a, b):
     return sm.ratio(), nums(ra) == nums(rb)
 
 
-def title_similarity(a, b):
-    """Jaccard overlap of the words in two titles (0..1)."""
-    wa, wb = set(norm(a.title).split()), set(norm(b.title).split())
+def _jaccard(a, b):
+    wa, wb = set(norm(a).split()), set(norm(b).split())
     return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
+
+
+def title_similarity(a, b):
+    """Jaccard overlap of the words in two titles (0..1); a Polymarket market's question counts too."""
+    return max(_jaccard(ta, tb) for ta in _titles(a) for tb in _titles(b))
+
+
+def _titles(m):
+    out = [m.title]
+    q = (m.raw or {}).get("question")
+    if q and q != m.title:
+        out.append(q)
+    return out
 
 
 def source_key(m):
@@ -410,9 +428,46 @@ def find_polymarket(other, resolver=None):
     return None, None
 
 
-def match_market(other, resolver=None):
-    """Pair for one non-Polymarket market, or None if no Polymarket counterpart was found."""
+def _content(text):
+    return {w for w in norm(text).split() if w not in _FILLER}
+
+
+def title_distance(pm, other):
+    """Smallest number of differing content words between any title/question of the two markets,
+    or None if a number differs."""
+    best = None
+    for ta in _titles(pm):
+        for tb in _titles(other):
+            diff = _content(ta) ^ _content(tb)
+            if any(re.fullmatch(r"\d+(?:[.,]\d+)?", w) for w in diff):
+                continue
+            best = len(diff) if best is None else min(best, len(diff))
+    return best
+
+
+def search_polymarket(other, resolver=None):
+    """Open Polymarket market whose title matches `other`'s (Gamma public search), or None."""
+    r = resolver or Resolver()
+
+    def load():
+        js = polymarket._c().get(f"{url('polymarket_gamma')}/public-search",
+                                 {"q": (other.title or "")[:200], "limit_per_type": 5})
+        return [ev["slug"] for ev in js.get("events") or [] if ev.get("slug") and not ev.get("closed")]
+
+    cands = [m for slug in r._get(("search", other.title), load) or [] for m in r.event_markets(slug)
+             if m.status != "closed"]
+    scored = sorted((d, i) for i, m in enumerate(cands) if (d := title_distance(m, other)) is not None and d <= 1)
+    if not scored or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None                               # nothing close enough, or two equally close: ambiguous
+    return cands[scored[0][1]]
+
+
+def match_market(other, resolver=None, search=False):
+    """Pair for one non-Polymarket market, or None if no Polymarket counterpart was found.
+    search=True falls back to a title search when the venue publishes no link."""
     pm, method = find_polymarket(other, resolver)
+    if pm is None and search:
+        pm, method = search_polymarket(other, resolver), "title_search"
     if pm is None:
         return None
     relation, flip, checks, issues = compare(pm, other)

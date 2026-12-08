@@ -1,14 +1,18 @@
-"""Order-book recorder for same-source pairs: Polymarket against Limitless (and Predict.fun mainnet).
+"""Order-book recorder for same-source pairs: Polymarket against Limitless, Predict.fun and Myriad.
 
     python -m kbt.xvenue.recorder                    # run until Ctrl+C
     python -m kbt.xvenue.recorder --duration 600     # ten minutes
     python -m kbt.xvenue.recorder --once             # one pass over every live pair, then exit
 
-What it records: every pair whose survey tier is in config.yaml `xvenue.recorder.tiers` (A and A-sports by
-default). Pairs come from kbt.xvenue.match (venue-published links) and kbt.xvenue.survey.tier.
+What it records: every pair whose tier is in config.yaml `xvenue.recorder.tiers`. Pairs come from
+kbt.xvenue.match (venue-published links) and tiers from kbt.xvenue.survey.tier, plus one recorder tier:
+    myriad-sports   every Myriad sports market (topic "Sports"/"Esports") paired with Polymarket, whatever its
+                    survey tier except C (outright mismatch). Myriad's team resolves these by hand, so the
+                    two venues could settle differently; unlinked ones are matched by title search.
+Predict.fun needs PREDICT_FUN_API_KEY (mainnet); without it, it is skipped.
 
-    discovery thread   every refresh_s: list Limitless clob/group markets (and Predict.fun, mainnet only),
-                       match new ones, keep the target tiers
+    discovery thread   every refresh_s: list Limitless clob/group markets, Predict.fun (mainnet only) and
+                       Myriad order-book sports markets, match new ones, keep the target tiers
                        every fast_refresh_s: ask each short Limitless series (5m/15m/hourly) for its current
                        market, so a new market is picked up within seconds of opening
     main loop          polls due pairs `batch` at a time: one batched POST /books for the Polymarket side and
@@ -21,11 +25,13 @@ Output (git-ignored, under data/xvenue/books/):
     pairs.csv                   one row per pair, written when first seen: ids, tokens, flip, tier, times, fees
     <UTC date>/books.csv.gz     one row per book: recv_ms, req_ms, venue_ts_ms, pair_id, venue, market_id,
                                 outcome, n_bids, n_asks, bid_px_1, bid_sz_1, ..., ask_px_1, ask_sz_1, ...
-                                Polymarket rows come in pairs (outcome 0 and 1, separate tokens). Limitless and
-                                Predict.fun publish one book (outcome 0); outcome 1 is its mirror
+                                Polymarket and Myriad rows come in pairs (outcome 0 and 1, separate books).
+                                Limitless and Predict.fun publish one book (outcome 0); outcome 1 is its mirror
                                 (models.flip_levels). `flip` in pairs.csv says the other venue's outcome 0 is
                                 Polymarket's outcome 1.
 Rows are appended as gzip members every flush_s; pandas.read_csv reads the file whole.
+A pair whose other-venue book fails MAX_CONSEC_ERRORS times in a row (e.g. a finished game the venue
+closed while Polymarket's end date is later) is dropped.
 """
 import argparse
 import csv
@@ -40,11 +46,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kbt.xvenue import limitless, match, polymarket, predictfun, survey
+from kbt.xvenue import limitless, match, myriad, polymarket, predictfun, survey
 from kbt.xvenue.http import cfg, xcfg
 from kbt.xvenue.models import iso_to_ms
 
-BOOK_FETCH = {"limitless": limitless.get_book, "predictfun": predictfun.get_book}
+# other venue -> function returning that market's books
+BOOK_FETCH = {"limitless": lambda m: [limitless.get_book(m, 0)],
+              "predictfun": lambda m: [predictfun.get_book(m, 0)],
+              "myriad": lambda m: [myriad.get_book(m, 0), myriad.get_book(m, 1)]}
+MYRIAD_SPORTS_TOPICS = {"Sports", "Esports"}
+MAX_CONSEC_ERRORS = 10
 PAIR_COLS = ["pair_id", "first_seen_ms", "family", "recurrence", "tier", "relation", "flip", "fast",
              "pm_market", "pm_slug", "pm_token_0", "pm_token_1", "pm_outcomes", "pm_open_ms", "pm_close_ms",
              "pm_created_ms", "pm_fee", "venue", "market", "slug", "series", "outcomes", "open_ms", "close_ms",
@@ -123,6 +134,7 @@ class Watch:
     next_due: float = 0.0          # epoch seconds
     polls: int = 0
     errors: int = 0
+    consec_errors: int = 0         # other-venue book failures in a row
 
     @property
     def pair_id(self):
@@ -143,11 +155,24 @@ class Watch:
         return not (self.fast and op and now_s * 1000 < op - pre_open_s * 1000)
 
 
+def is_myriad_sports(m):
+    return m.venue == "myriad" and bool(MYRIAD_SPORTS_TOPICS & set(m.raw.get("topics") or []))
+
+
+def target_tier(pair):
+    """survey.tier, except Myriad sports pairs, which are 'myriad-sports' unless they outright mismatch."""
+    t = survey.tier(pair)
+    if is_myriad_sports(pair.other) and t != "C":
+        return "myriad-sports"
+    return t
+
+
 def make_watch(pair, tier_, rc):
     """Short price windows (5m/15m/hourly) are fast. Games are not: Polymarket's window for a game runs from
     kickoff, but it trades for days before, so it is polled slowly from listing to close."""
     d = duration_s(pair)
-    fast = d is not None and d <= rc.fast_max_duration_s and not survey.is_sports(pair)
+    fast = (d is not None and d <= rc.fast_max_duration_s and not survey.is_sports(pair)
+            and not is_myriad_sports(pair.other))
     return Watch(pair, tier_, fast=fast)
 
 
@@ -235,6 +260,8 @@ class Recorder:
             out += list(limitless.iter_markets(trade_type=tt))
         if self.predictfun_on:
             out += list(predictfun.iter_markets(status="OPEN"))
+        if "myriad-sports" in self.tiers:
+            out += [m for m in myriad.iter_markets(state="open", trading_model="ob") if is_myriad_sports(m)]
         return out
 
     def consider(self, markets, resolver):
@@ -249,7 +276,7 @@ class Recorder:
                 self.seen.add(key)
                 continue
             try:
-                p = match.match_market(m, resolver)
+                p = match.match_market(m, resolver, search=is_myriad_sports(m))
             except Exception as e:           # a transient API error: try again on the next refresh
                 self.stats["match_errors"] += 1
                 self._last_err = f"{key}: {e}"
@@ -257,7 +284,7 @@ class Recorder:
             self.seen.add(key)
             if p is None:
                 continue
-            t = survey.tier(p)
+            t = target_tier(p)
             if t not in self.tiers:
                 continue
             w = make_watch(p, t, self.rc)
@@ -314,7 +341,7 @@ class Recorder:
         return added
 
     def prune(self, now_s):
-        gone = [k for k, w in self.watches.items() if w.done(now_s)]
+        gone = [k for k, w in self.watches.items() if w.done(now_s) or w.consec_errors >= MAX_CONSEC_ERRORS]
         for k in gone:
             del self.watches[k]
         return gone
@@ -333,7 +360,7 @@ class Recorder:
         lv = self.rc.levels
         pms = list({w.pair.pm.market_id: w.pair.pm for w in ws}.values())
         f_pm = self.pool.submit(_timed, polymarket.get_books, pms)
-        f_other = {self.pool.submit(_timed, BOOK_FETCH[w.pair.other.venue], w.pair.other, 0): w for w in ws}
+        f_other = {self.pool.submit(_timed, BOOK_FETCH[w.pair.other.venue], w.pair.other): w for w in ws}
         rows = []
         try:
             books, req, recv = f_pm.result()
@@ -350,12 +377,14 @@ class Recorder:
                 w.errors += 1
         for f, w in f_other.items():
             try:
-                b, req, recv = f.result()
-                rows.append(book_row(b, w.pair_id, req, recv, lv))
+                books, req, recv = f.result()
+                rows += [book_row(b, w.pair_id, req, recv, lv) for b in books]
+                w.consec_errors = 0
             except Exception as e:
                 self.stats[f"{w.pair.other.venue}_errors"] += 1
                 self._last_err = f"{w.pair_id}: {e}"
                 w.errors += 1
+                w.consec_errors += 1
         for w in ws:
             self.stats["lag_s_sum"] += max(0.0, start - w.next_due) if w.next_due else 0.0
             self.stats["polls"] += 1

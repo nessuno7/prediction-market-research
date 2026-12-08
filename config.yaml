@@ -133,7 +133,7 @@ xvenue:
   predictfun_default_fee_bps: 200
   # Order-book recorder (python -m kbt.xvenue.recorder): both venues' books for same-source pairs.
   recorder:
-    tiers: [A, A-sports]          # survey tiers to record (kbt/xvenue/survey.py)
+    tiers: [A, A-sports, myriad-sports]   # survey tiers (kbt/xvenue/survey.py); myriad-sports: see recorder.py
     refresh_s: 300                # full relisting of Limitless (and Predict.fun) markets
     fast_refresh_s: 30            # re-check each short series' current market, to catch opens
     fast_max_duration_s: 3600     # markets this short (5m/15m/hourly) are polled at fast_interval_s

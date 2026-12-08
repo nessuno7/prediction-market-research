@@ -109,19 +109,23 @@ def test_poll_fetches_both_venues(rec, monkeypatch):
 
     monkeypatch.setattr(polymarket, "get_books", books)
     monkeypatch.setitem(recorder.BOOK_FETCH, "limitless",
-                        lambda m, o: Book("limitless", m.market_id, o, [(0.48, 1.0)], [(0.53, 2.0)]))
+                        lambda m: [Book("limitless", m.market_id, 0, [(0.48, 1.0)], [(0.53, 2.0)])])
     w = watch()
     rows = rec.poll([w])
     assert calls == [["0xabc"]]
     assert sorted((r["venue"], r["outcome"]) for r in rows) == [("limitless", 0), ("polymarket", 0), ("polymarket", 1)]
     assert {r["pair_id"] for r in rows} == {w.pair_id} and w.polls == 1 and w.next_due > 0
 
-    def boom(m, o):
+    def boom(m):
         raise RuntimeError("down")
 
     monkeypatch.setitem(recorder.BOOK_FETCH, "limitless", boom)
     rows = rec.poll([w])
     assert len(rows) == 2 and w.errors == 1 and rec.stats["limitless_errors"] == 1
+    rec.watches[w.pair_id] = w
+    for _ in range(recorder.MAX_CONSEC_ERRORS - 1):
+        rec.poll([w])
+    assert rec.prune(T0 / 1000) == [w.pair_id]           # dropped after repeated failures
 
 
 def test_consider_keeps_target_tiers_once(rec, monkeypatch):
@@ -143,3 +147,47 @@ def test_get_books_maps_tokens(monkeypatch):
     monkeypatch.setattr(polymarket, "_c", lambda: SimpleNamespace(post=lambda url, body: payload))
     (b,) = polymarket.get_books([m])
     assert (b.market_id, b.outcome, b.best_bid, b.best_ask, b.ts_ms) == ("0xabc", 1, 0.4, 0.6, 7)
+
+
+def myr(**kw):
+    d = dict(venue="myriad", market_id="who-wins-mls-charlotte", title="Will Charlotte FC win the 2026 MLS Cup?",
+             outcomes=["Yes", "No"], open_ts_ms=T0, close_ts_ms=T0 + 30 * 86_400_000,
+             rules="Resolves Yes if Charlotte FC wins the 2026 MLS Cup.", raw={"topics": ["Sports"], "id": 1,
+                                                                             "networkId": 56})
+    d.update(kw)
+    return Market(**d)
+
+
+def test_myriad_sports_tier_and_slow():
+    pm_mls = Market(venue="polymarket", market_id="0xmls", title="MLS Cup Winner 2026 [Charlotte FC]",
+                    outcomes=["Yes", "No"], open_ts_ms=T0, close_ts_ms=T0 + 30 * 86_400_000,
+                    rules="This market resolves to Yes if Charlotte FC wins the 2026 MLS Cup final.",
+                    raw={"question": "Will Charlotte FC win the 2026 MLS Cup?"})
+    rel, flip, checks, issues = match.compare(pm_mls, myr())
+    p = match.Pair(pm_mls, myr(), "published_link", rel, flip, checks, issues)
+    assert recorder.target_tier(p) == "myriad-sports"
+    assert not recorder.make_watch(p, "myriad-sports", RC).fast
+    other = myr(raw={"topics": ["Economy"]})
+    rel, flip, checks, issues = match.compare(pm_mls, other)
+    assert recorder.target_tier(match.Pair(pm_mls, other, "published_link", rel, flip, checks, issues)) != "myriad-sports"
+
+
+def test_title_distance_rejects_other_team_and_numbers():
+    pmq = lambda q: Market(venue="polymarket", market_id=q, title=q, raw={"question": q})
+    m = myr(title="Will FC Cincinnati win the 2026 MLS Cup?")
+    assert match.title_distance(pmq("Will FC Cincinnati win the 2026 MLS Cup?"), m) == 0
+    assert match.title_distance(pmq("Will Charlotte FC win the 2026 MLS Cup?"), m) == 2
+    assert match.title_distance(pmq("Will Cincinnati win the 2026 MLS Cup?"), m) == 1      # "FC" only
+    assert match.title_distance(pmq("Will FC Cincinnati win the 2027 MLS Cup?"), m) is None
+
+
+def test_search_polymarket_picks_exact_team(monkeypatch):
+    names = ["Charlotte FC", "FC Cincinnati", "FC Dallas"]
+    markets = [Market(venue="polymarket", market_id=f"0x{i}", title=f"MLS Cup Winner 2026 [{n}]", status="open",
+                      raw={"question": f"Will {n} win the 2026 MLS Cup?"}) for i, n in enumerate(names)]
+    r = match.Resolver()
+    monkeypatch.setattr(polymarket, "_c", lambda: SimpleNamespace(
+        get=lambda url, params=None: {"events": [{"slug": "mls-cup-winner-2026", "closed": False}]}))
+    monkeypatch.setattr(r, "event_markets", lambda slug: markets)
+    assert match.search_polymarket(myr(title="Will FC Cincinnati win the 2026 MLS Cup?"), r).market_id == "0x1"
+    assert match.search_polymarket(myr(title="Will Austin FC win the 2026 MLS Cup?"), r) is None
