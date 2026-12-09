@@ -326,6 +326,13 @@ class Sink:
         return len(rows)
 
 
+class NullSink(Sink):
+    """A sink that keeps nothing (a stream run without recording, e.g. inside the live bot)."""
+
+    def add(self, row):
+        pass
+
+
 class PairsFile:
     def __init__(self, root):
         self.path = Path(root) / "pairs.csv"
@@ -445,16 +452,20 @@ class Discovery:
 # ---------- the recorder ----------
 
 class Stream:
-    def __init__(self, out_dir=None, sc=None, log=print, predictfun_on=False):
+    def __init__(self, out_dir=None, sc=None, log=print, predictfun_on=False, record=True, on_opp=None):
         self.sc = sc or scfg()
         self.log = log or (lambda *_: None)
         root = Path(out_dir or cfg().paths.raw_dir.parent / "xvenue" / "stream")
         self.root = root
         lv = self.sc.levels
-        self.books_sink = Sink(root, "books", book_cols(lv))
-        self.trades_sink = Sink(root, "trades", TRADE_COLS)
-        self.opps_sink = Sink(root, "opps", OPP_COLS)
-        self.oracle_sink = Sink(root, "oracle", ORACLE_COLS)
+        Data = Sink if record else NullSink         # record=False keeps only events and pairs
+        self.books_sink = Data(root, "books", book_cols(lv))
+        self.trades_sink = Data(root, "trades", TRADE_COLS)
+        self.opps_sink = Data(root, "opps", OPP_COLS)
+        self.oracle_sink = Data(root, "oracle", ORACLE_COLS)
+        # on_opp(key, yes_member, no_member, recv_ms, hit): called when an opportunity opens or changes
+        # (hit as check_pair gives it) and once when it closes (hit None). key = (group key, yes venue, no venue)
+        self.on_opp = on_opp
         self.events_sink = Sink(root, "events", EVENT_COLS)
         self.pairs = PairsFile(root)
         self.predictfun_on = predictfun.has_key() if predictfun_on is None else predictfun_on
@@ -471,7 +482,7 @@ class Stream:
         self.paper_delays = sorted(float(d) for d in (getattr(self.sc, "paper_delays_s", ()) or ()))
         self.paper_eps: Dict[Tuple[str, str, str], dict] = {}     # open paper episodes
         self.paper_total = Counter()                                   # since start, for the status line
-        self.paper_sink = Sink(root, "paper", paper_cols(self.paper_delays))
+        self.paper_sink = Data(root, "paper", paper_cols(self.paper_delays))
         self.changed = {v: asyncio.Event() for v in ("polymarket", "limitless", "predictfun")}
         self.stop = asyncio.Event()
         self.pool = ThreadPoolExecutor(max_workers=2)      # discovery (REST) and file writes
@@ -574,6 +585,7 @@ class Stream:
                         del self.open_opps[k]
                         self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, None)
                         self._paper_close(k, recv_ms)
+                        self._notify(k, g[yes_v], g[no_v], recv_ms, None)
                     continue
                 edge, shares, profit, cost, ypx, npx = hit
                 sig = (round(edge, 6), round(shares, 4), ypx, npx)
@@ -586,6 +598,16 @@ class Stream:
                     self._paper_update(k, recv_ms, hit)
                 self.open_opps[k] = sig
                 self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, hit)
+                self._notify(k, g[yes_v], g[no_v], recv_ms, hit)
+
+    def _notify(self, k, my, mn, recv_ms, hit):
+        if self.on_opp is None:
+            return
+        try:
+            self.on_opp(k, my, mn, recv_ms, hit)
+        except Exception as e:             # a bug in the callback must not stop the feeds
+            self.stats["on_opp_errors"] += 1
+            self.event("system", "on_opp_error", f"{type(e).__name__}: {e}"[:300])
 
     # --- paper trading ---
     # One row per opportunity episode of a paper-traded series: the gap as it opened, how long it lasted, and

@@ -1,0 +1,289 @@
+"""Offline tests for kbt.xvenue.live: planning, limits, execution with fake venues, settlement, response
+parsing and credential handling. No network, no SDKs, no orders."""
+import asyncio
+import csv
+import gzip
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from kbt.xvenue import stream
+from kbt.xvenue.live import bot as botmod
+from kbt.xvenue.live import creds as credmod
+from kbt.xvenue.live.venues import DryVenue, Fill, LimitlessVenue, PolymarketVenue, now_ms
+from kbt.xvenue.models import Market
+
+PM_FEE = {"enabled": True, "rate": 0.05, "exponent": 1}
+LIM_FEE = {"model": "new", "rate": 0.05}
+SC = SimpleNamespace(levels=3, pre_open_s=600, post_close_s=30, discovery_s=15, relist_s=300, retry_missing_s=20,
+                     flush_s=5, limitless_series=("btc-5min-price",), risky_assets=("btc",), paper_series=(),
+                     paper_delays_s=())
+QUIET = lambda *_: None
+
+
+def members(flip=False, close_in_s=300):
+    close = now_ms() + close_in_s * 1000
+    pm = Market(venue="polymarket", market_id="0xpm", title="BTC", slug="btc-updown-5m-1", outcomes=["Up", "Down"],
+                token_ids=["P0", "P1"], open_ts_ms=close - 300_000, close_ts_ms=close, fee=PM_FEE, raw={})
+    lm = Market(venue="limitless", market_id="btc-5m", title="BTC", slug="btc-5m", outcomes=["Up", "Down"],
+                token_ids=["L0", "L1"], open_ts_ms=close - 300_000, close_ts_ms=close, fee=LIM_FEE, raw={},
+                series="btc-5min-price")
+    return [stream.Member("polymarket", pm, "0xpm", False, pm=pm), stream.Member("limitless", lm, "0xpm", flip, pm=pm)]
+
+
+def books(s, pm_bid=0.56, lim_ask=0.50, lim_size=10):
+    """Limitless YES ask 0.50 x 10 and Polymarket YES bid 0.56: buy YES on Limitless + NO on Polymarket at 0.44."""
+    t = now_ms()
+    pm = {"event_type": "book", "asset_id": "P0", "timestamp": "1", "hash": "h",
+          "bids": [{"price": str(pm_bid), "size": "30"}], "asks": [{"price": "0.60", "size": "100"}]}
+    s.handle_polymarket(json.dumps(pm), t - 5)
+    s.handle_limitless_book({"marketSlug": "btc-5m", "version": 7, "timestamp": "2026-12-04T00:00:01.000Z",
+                             "orderbook": {"bids": [{"price": 0.45, "size": 1e8}],
+                                           "asks": [{"price": lim_ask, "size": lim_size * 1e6}]}}, t)
+
+
+class FakeVenue:
+    def __init__(self, name, buy_shares=None, sell_shares=None, unknown=False):
+        self.name, self.buy_shares, self.sell_shares, self.unknown = name, buy_shares, sell_shares, unknown
+        self.buys, self.sells = [], []
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def prepare(self, slug):
+        pass
+
+    async def cash(self):
+        return 50.0
+
+    async def buy(self, leg):
+        self.buys.append(leg)
+        q = leg.shares if self.buy_shares is None else self.buy_shares
+        return Fill(self.name, "BUY", leg.token, q, q * leg.max_price, status="ok", unknown=self.unknown)
+
+    async def sell(self, token, shares, min_price, slug=None):
+        self.sells.append((token, shares, min_price, slug))
+        q = shares if self.sell_shares is None else self.sell_shares
+        return Fill(self.name, "SELL", token, q, q * min_price, status="ok")
+
+
+def make_bot(tmp_path, venues, close_in_s=300, cash=None, **lim):
+    b = botmod.Bot(venues, botmod.Limits(**lim), live=False, root=tmp_path, log=QUIET)
+    b.cash = cash or {"polymarket": 50.0, "limitless": 50.0}
+    b.stream = stream.Stream(tmp_path / "stream", sc=SC, log=None, record=False, on_opp=b.on_opp)
+    b.stream.add_members(members(close_in_s=close_in_s))
+    return b
+
+
+def trade_with(tmp_path, venues, **kw):
+    """Run one opportunity through a bot with these venues; returns the bot."""
+    book_kw = {k: kw.pop(k) for k in ("lim_size",) if k in kw}
+
+    async def go():
+        b = make_bot(tmp_path, venues, **kw)
+        books(b.stream, **book_kw)
+        while b.tasks:
+            await asyncio.wait(set(b.tasks))
+        b.stream.pool.shutdown()
+        return b
+    return asyncio.run(go())
+
+
+def read(root, name):
+    out = []
+    for p in sorted(root.glob(f"*/{name}.csv.gz")):
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            out += list(csv.DictReader(f))
+    return out
+
+
+# ---------- planning ----------
+
+def test_plan_trade_respects_budget_and_min_edge():
+    no_fee = lambda p: 0.0
+    p = botmod.plan_trade([(0.50, 100)], [(0.40, 100)], no_fee, no_fee, max_usd=9.0, min_edge=0.01)
+    assert p.shares == 10.0 and p.cost == pytest.approx(9.0) and p.profit == pytest.approx(1.0)
+    # second level's edge 1 - 0.55 - 0.44 = 0.01 is thinner than min_edge 0.02: stop after the first level
+    p = botmod.plan_trade([(0.50, 3), (0.55, 50)], [(0.40, 3), (0.44, 50)], no_fee, no_fee, 100, 0.02)
+    assert p.shares == 3 and (p.yes_max, p.no_max) == (0.50, 0.40)
+    p = botmod.plan_trade([(0.50, 3.337)], [(0.40, 9)], no_fee, no_fee, 100, 0.0)
+    assert p.shares == 3.33                                       # floored to 0.01
+    assert botmod.plan_trade([(0.60, 5)], [(0.45, 5)], no_fee, no_fee, 100, 0.0) is None
+
+
+def test_token_for_follows_flip():
+    m = members(flip=True)[1]
+    assert botmod.token_for(m, "yes") == "L1" and botmod.token_for(m, "no") == "L0"
+    m = members()[1]
+    assert botmod.token_for(m, "yes") == "L0" and botmod.token_for(m, "no") == "L1"
+
+
+# ---------- the bot on a live stream ----------
+
+def test_dry_run_trades_once_per_episode_and_settles(tmp_path, monkeypatch):
+    async def go():
+        b = make_bot(tmp_path, {n: DryVenue(n, 50.0) for n in ("polymarket", "limitless")})
+        books(b.stream)
+        while b.tasks:
+            await asyncio.wait(set(b.tasks))
+        books(b.stream, lim_size=12)                              # same episode, deeper: no second trade
+        while b.tasks:
+            await asyncio.wait(set(b.tasks))
+        b.stream.pool.shutdown()
+        return b
+    b = asyncio.run(go())
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["result"] == "hedged"
+    assert (r["yes_venue"], r["no_venue"], r["yes_token"], r["no_token"]) == ("limitless", "polymarket", "L0", "P1")
+    assert float(r["plan_shares"]) == 10.0 and float(r["plan_no_max"]) == pytest.approx(0.44)
+    (t,) = b.state["open"]
+    assert t["legs"][0][:3] == ["limitless", "btc-5m", 0] and t["legs"][1][:3] == ["polymarket", "0xpm", 1]
+    # settle: Up wins on both venues -> the Limitless YES leg pays 10, the Polymarket NO leg pays 0
+    t["close_ms"] = now_ms() - 120_000
+    monkeypatch.setattr(botmod, "winner", lambda venue, mid: 0)
+    asyncio.run(b.settle_once())
+    assert b.state["open"] == []
+    assert b.state["realized_today"] == pytest.approx(10 - t["cost"])
+    (s,) = read(tmp_path / "dry", "settled")
+    assert (s["yes_won"], s["no_won"]) == ("True", "False")
+
+
+def test_resolution_mismatch_shows_as_loss(tmp_path, monkeypatch):
+    b = trade_with(tmp_path, {n: DryVenue(n, 50.0) for n in ("polymarket", "limitless")})
+    (t,) = b.state["open"]
+    t["close_ms"] = now_ms() - 120_000
+    # Down on Limitless (our YES leg loses) and Up on Polymarket (our NO leg loses): nothing paid
+    monkeypatch.setattr(botmod, "winner", lambda venue, mid: 1 if venue == "limitless" else 0)
+    asyncio.run(b.settle_once())
+    assert b.state["realized_today"] == pytest.approx(-t["cost"])
+
+
+def test_unmatched_leg_is_sold_back(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=4.0)}
+    b = trade_with(tmp_path, v)
+    (sell,) = v["polymarket"].sells                               # Polymarket filled 10, Limitless 4: sell 6
+    assert sell[0] == "P1" and sell[1] == pytest.approx(6.0)
+    assert sell[2] == pytest.approx(0.34)                         # 0.44 fill price - 0.10 unwind slip
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["result"] == "partial" and float(r["held_yes"]) == 4 and float(r["held_no"]) == pytest.approx(4)
+    assert len(b.state["open"]) == 1
+
+
+def test_extra_below_venue_minimum_is_held_not_sold(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=7.0)}
+    trade_with(tmp_path, v)
+    assert v["polymarket"].sells == []                            # 3 extra shares < Polymarket's 5-share minimum
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["unwind_status"] == "below_min_size_held" and float(r["held_no"]) == 10
+
+
+def test_unknown_fill_halts_and_blocks_new_trades(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket", unknown=True), "limitless": FakeVenue("limitless")}
+    b = trade_with(tmp_path, v)
+    assert b.state["halted"] and b.blocked() == "halted"
+    assert json.loads((tmp_path / "dry" / "state.json").read_text())["halted"]
+    assert botmod.Bot(v, live=False, root=tmp_path, log=QUIET).blocked() == "halted"      # survives a restart
+    assert botmod.Bot(v, live=False, root=tmp_path, log=QUIET, clear_halt=True).blocked() is None
+
+
+def test_limits_block_trades(tmp_path):
+    b = botmod.Bot({}, botmod.Limits(max_open=1, max_daily_loss=15), live=False, root=tmp_path, log=QUIET)
+    assert b.blocked() is None
+    b.state["open"] = [{"id": "x"}]
+    assert b.blocked() == "max_open"
+    b.state["open"] = []
+    b.state["realized_today"] = -15.0
+    assert b.blocked() == "daily_loss_stop"
+    b.state["day"] = "2000-01-01"                                 # a new day resets the loss stop
+    assert b.blocked() is None and b.state["realized_today"] == 0.0
+
+
+def test_skips_when_cash_short_too_small_or_near_close(tmp_path):
+    v = {n: FakeVenue(n) for n in ("polymarket", "limitless")}
+    b = trade_with(tmp_path / "a", v, cash={"polymarket": 1.0, "limitless": 50.0})
+    assert v["limitless"].buys == [] and b.skips["cash_polymarket"] == 1
+    b = trade_with(tmp_path / "b", v, lim_size=3)                 # 3 shares < Polymarket's 5-share minimum
+    assert v["limitless"].buys == [] and b.skips["too_small"] == 1
+    b = trade_with(tmp_path / "c", v, close_in_s=2)
+    assert v["limitless"].buys == [] and b.skips["near_close"] == 1
+
+
+def test_other_series_ignored(tmp_path):
+    v = {n: FakeVenue(n) for n in ("polymarket", "limitless")}
+    trade_with(tmp_path, v, series=("btc-15min-price",))
+    assert v["limitless"].buys == [] and v["polymarket"].buys == []
+
+
+def test_stream_without_recording_keeps_no_rows(tmp_path):
+    s = stream.Stream(tmp_path, sc=SC, log=None, record=False)
+    s.add_members(members())
+    books(s)
+    assert s.books_sink.buf == [] and s.opps_sink.buf == [] and s.events_sink.buf
+    s.pool.shutdown()
+
+
+# ---------- venue response parsing ----------
+
+def test_polymarket_fill_parsing():
+    v = PolymarketVenue(None)
+    ok = SimpleNamespace(ok=True, order_id="o1", status="matched", making_amount=4.4, taking_amount=10)
+    f = v._fill("BUY", "P1", ok, 0)
+    assert (f.shares, f.usd, f.unknown) == (10, 4.4, False)
+    f = v._fill("SELL", "P1", SimpleNamespace(ok=True, order_id="o2", status="matched", making_amount=6,
+                                              taking_amount=2_040_000), 0)
+    assert (f.shares, f.usd) == (6, 2.04)                         # raw 6-decimal amounts are scaled
+    f = v._fill("BUY", "P1", SimpleNamespace(ok=False, code="fok_not_filled", message="killed"), 0)
+    assert (f.shares, f.status, f.unknown) == (0, "fok_not_filled", False)
+    f = v._fill("BUY", "P1", SimpleNamespace(ok=True, order_id="o3", status="delayed", making_amount=0,
+                                             taking_amount=0), 0)
+    assert f.unknown
+
+
+def test_limitless_execution_parsing():
+    f = Fill("limitless", "BUY", "L0")
+    LimitlessVenue._apply(f, {"settlementStatus": "MATCHED", "totalsRaw": {
+        "contractsGross": "10000000", "usdGross": "5000000", "usdFee": "125000"}})
+    assert (f.status, f.shares, f.usd, f.fee) == ("MATCHED", 10.0, 5.0, 0.125)
+    f = Fill("limitless", "BUY", "L0")
+    LimitlessVenue._apply(f, SimpleNamespace(settlement_status="FAILED", totals_raw=None))
+    assert (f.status, f.shares) == ("FAILED", 0.0)
+    f = Fill("limitless", "BUY", "L0")
+    LimitlessVenue._apply(f, None)
+    assert (f.status, f.shares) == ("UNMATCHED", 0.0)
+
+
+# ---------- credentials ----------
+
+KEY = "0x" + "ab" * 32
+
+
+def _env(monkeypatch, **kw):
+    for n in sum(credmod.VARS.values(), ()):
+        monkeypatch.delenv(n, raising=False)
+    for k, x in kw.items():
+        monkeypatch.setenv(k, x)
+
+
+def test_credentials_load_and_never_show(monkeypatch, tmp_path):
+    _env(monkeypatch, POLYMARKET_PRIVATE_KEY=KEY, POLYMARKET_WALLET="0x" + "1" * 40, LIMITLESS_PRIVATE_KEY=KEY[2:],
+         LIMITLESS_TOKEN_ID="tokid", LIMITLESS_TOKEN_SECRET="c2VjcmV0")
+    c = credmod.load_trade_credentials(env_file=tmp_path / "none.env")
+    assert c.pm_key.value == KEY and c.lim_key.value == KEY       # 0x added when missing
+    text = repr(c) + str(c) + str(c.pm_key) + f"{c.lim_secret}"
+    assert "ab" * 32 not in text and "c2VjcmV0" not in text and "tokid" not in text
+
+
+def test_credentials_errors_name_variables_not_values(monkeypatch, tmp_path):
+    _env(monkeypatch, POLYMARKET_PRIVATE_KEY=KEY)
+    with pytest.raises(SystemExit) as e:
+        credmod.load_trade_credentials(env_file=tmp_path / "none.env")
+    msg = str(e.value)
+    assert "POLYMARKET_WALLET" in msg and "LIMITLESS_TOKEN_ID" in msg and "ab" * 32 not in msg
+    _env(monkeypatch, POLYMARKET_PRIVATE_KEY="not-a-key-secretvalue", POLYMARKET_WALLET="0x" + "1" * 40)
+    with pytest.raises(SystemExit) as e:
+        credmod.load_trade_credentials(("polymarket",), env_file=tmp_path / "none.env")
+    assert "POLYMARKET_PRIVATE_KEY" in str(e.value) and "secretvalue" not in str(e.value)

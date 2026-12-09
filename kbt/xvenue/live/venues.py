@@ -1,0 +1,294 @@
+"""Order adapters: one small, common interface over the Polymarket and Limitless SDKs, plus a dry-run venue.
+
+    await v.start()                      connect / authenticate
+    await v.buy(leg)    -> Fill          taker buy of leg.shares of leg.token, never above leg.max_price
+    await v.sell(token, shares, min_price, slug) -> Fill
+    await v.cash()      -> float         dollars available to trade
+    await v.close()
+
+This module is the only place that sends orders. The SDKs are imported lazily so the bot's logic and tests
+run without them. A Fill whose outcome is unknown (exception after sending, status never final) has
+unknown=True: the bot then halts instead of guessing.
+"""
+import asyncio
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
+
+SCALE = 1e6
+LIMITLESS_FINAL_WAIT_S = 6.0      # after eligibleAt, how long to poll for the final fill before calling it unknown
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+@dataclass
+class Leg:
+    venue: str
+    token: str
+    shares: float            # shares to buy
+    max_price: float         # worst price accepted (the deepest level the plan uses)
+    usd: float               # planned pre-fee cost (shares x level prices)
+    slug: Optional[str] = None
+
+
+@dataclass
+class Fill:
+    venue: str
+    side: str
+    token: str
+    shares: float = 0.0
+    usd: float = 0.0         # pre-fee dollars paid (buy) or received (sell)
+    fee: float = 0.0
+    status: str = ""
+    order_id: str = ""
+    error: str = ""
+    sent_ms: int = 0
+    done_ms: int = 0
+    unknown: bool = False
+    raw: str = ""            # the venue's response, trimmed, for checking how fills are reported
+
+
+    @property
+    def avg_price(self):
+        return self.usd / self.shares if self.shares else None
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _human(x):
+    """Polymarket response amounts: decimal strings in dollars/shares; tolerate raw 6-decimal integers."""
+    v = _num(x)
+    return v / SCALE if v >= 1e5 else v
+
+
+def _cents_down(x):
+    return int(x * 100 + 1e-9) / 100
+
+
+# ---------- Polymarket ----------
+
+class PolymarketVenue:
+    name = "polymarket"
+
+    def __init__(self, creds):
+        self.creds = creds
+        self.c = None
+
+    async def start(self):
+        from polymarket import AsyncSecureClient
+        self.c = await AsyncSecureClient.create(private_key=self.creds.pm_key.value, wallet=self.creds.pm_wallet)
+
+    async def close(self):
+        if self.c is not None:
+            await self.c.close()
+
+    async def cash(self):
+        b = await self.c.get_balance_allowance(asset_type="COLLATERAL")
+        return b.balance / SCALE
+
+    async def closed_only(self):
+        return await self.c.get_closed_only_mode()
+
+    def _fill(self, side, token, r, sent):
+        f = Fill(self.name, side, token, sent_ms=sent, done_ms=now_ms(), raw=repr(r)[:500])
+        if not getattr(r, "ok", False):
+            f.status, f.error = getattr(r, "code", "rejected"), getattr(r, "message", str(r))[:200]
+            return f
+        f.order_id, f.status = r.order_id, r.status
+        if r.status == "matched":
+            making, taking = _human(r.making_amount), _human(r.taking_amount)
+            # BUY: we give dollars (making) and take shares (taking); SELL the reverse
+            f.usd, f.shares = (making, taking) if side == "BUY" else (taking, making)
+        elif r.status == "delayed":
+            f.unknown, f.error = True, "accepted as delayed: fill not known at placement"
+        else:                    # "live" would mean a resting order, which a FOK market order must not be
+            f.unknown, f.error = True, f"unexpected status {r.status}"
+        return f
+
+    async def buy(self, leg):
+        sent = now_ms()
+        try:
+            r = await self.c.place_market_order(token_id=leg.token, side="BUY", amount=str(_cents_down(leg.usd)),
+                                                max_price=str(leg.max_price), order_type="FOK")
+        except Exception as e:                        # sent or not: we can't tell, so the bot halts
+            return Fill(self.name, "BUY", leg.token, error=f"{type(e).__name__}: {e}"[:200], sent_ms=sent,
+                        done_ms=now_ms(), unknown=True)
+        return self._fill("BUY", leg.token, r, sent)
+
+    async def sell(self, token, shares, min_price, slug=None):
+        sent = now_ms()
+        try:
+            r = await self.c.place_market_order(token_id=token, side="SELL", shares=str(int(shares * 100) / 100),
+                                                min_price=str(min_price), order_type="FAK")
+        except Exception as e:
+            return Fill(self.name, "SELL", token, error=f"{type(e).__name__}: {e}"[:200], sent_ms=sent,
+                        done_ms=now_ms(), unknown=True)
+        return self._fill("SELL", token, r, sent)
+
+
+# ---------- Limitless ----------
+
+def _iso_ms(s):
+    try:
+        return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception:
+        return None
+
+
+class LimitlessVenue:
+    name = "limitless"
+
+    def __init__(self, creds):
+        self.creds = creds
+        self.http = self.oc = self.account = None
+
+    async def start(self):
+        from eth_account import Account
+        from limitless_sdk.api import HttpClient
+        from limitless_sdk.markets import MarketFetcher
+        from limitless_sdk.orders import OrderClient
+        from limitless_sdk.types import HMACCredentials
+        self.http = HttpClient(hmac_credentials=HMACCredentials(tokenId=self.creds.lim_token_id.value,
+                                                                secret=self.creds.lim_secret.value))
+        self.account = Account.from_key(self.creds.lim_key.value)
+        self.fetcher = MarketFetcher(self.http)
+        self.oc = OrderClient(self.http, self.account, market_fetcher=self.fetcher)
+
+    async def close(self):
+        if self.http is not None:
+            await self.http.close()
+
+    @property
+    def address(self):
+        return self.account.address
+
+    async def profile(self):
+        return await self.http.get("/profiles/me")
+
+    async def cash(self):
+        from kbt.xvenue.live import chain
+        return await asyncio.to_thread(chain.usdc_balance, self.address)
+
+    async def set_trade_mode(self, mode="eoa"):
+        """PUT /profiles {"tradeWalletOption": mode} (an account setting; reversible with "smartWallet")."""
+        import json
+        import aiohttp
+        body = json.dumps({"tradeWalletOption": mode})
+        headers = self.http._prepare_headers("PUT", "/profiles", body)
+        headers["Content-Type"] = "application/json"
+        async with aiohttp.ClientSession() as s:
+            async with s.put(f"{self.http.base_url}/profiles", data=body, headers=headers) as r:
+                if r.status >= 400:
+                    raise RuntimeError(f"PUT /profiles: HTTP {r.status} {(await r.text())[:200]}")
+        return (await self.profile()).get("tradeWalletOption")
+
+    async def prepare(self, slug):
+        """Cache the market's venue (exchange address) so the first order doesn't fetch it."""
+        await self.fetcher.get_market(slug)
+
+    async def _order(self, side_name, token, shares, price, slug):
+        from limitless_sdk.types import OrderType, Side
+        side = Side.BUY if side_name == "BUY" else Side.SELL
+        sent = now_ms()
+        f = Fill(self.name, side_name, token, sent_ms=sent)
+        try:
+            r = await self.oc.create_order(token_id=token, side=side, order_type=OrderType.FAK, market_slug=slug,
+                                           price=round(price, 3), size=round(shares, 3))
+        except Exception as e:
+            f.done_ms, f.error = now_ms(), f"{type(e).__name__}: {e}"[:200]
+            # a 4xx means the server refused it (nothing traded); anything else may have gone through
+            code = getattr(e, "status_code", None)
+            f.unknown = not (isinstance(code, int) and 400 <= code < 500)
+            f.status = f"http_{code}" if code else "error"
+            return f
+        f.order_id = str(getattr(r.order, "id", "") or "")
+        f.raw = repr(r.execution)[:500]
+        ex = r.execution
+        if ex is not None and ex.settlement_status == "DELAYED":
+            ex = await self._final(f.order_id, ex.eligible_at)
+            if ex is None:
+                f.done_ms, f.unknown, f.status = now_ms(), True, "DELAYED"
+                f.error = "no final state after the taker delay"
+                return f
+        self._apply(f, ex)
+        f.done_ms = now_ms()
+        return f
+
+    @staticmethod
+    def _apply(f, ex):
+        """Fill amounts from an execution (SDK model or the status-batch dict)."""
+        get = (lambda o, a, k: o.get(k)) if isinstance(ex, dict) else (lambda o, a, k: getattr(o, a, None))
+        if ex is None:
+            f.status = "UNMATCHED"
+            return
+        f.status = get(ex, "settlement_status", "settlementStatus") or ""
+        tot = get(ex, "totals_raw", "totalsRaw")
+        if f.status == "FAILED" or not tot:
+            return
+        g = (lambda k, a: tot.get(k)) if isinstance(tot, dict) else (lambda k, a: getattr(tot, a, None))
+        f.shares = _num(g("contractsGross", "contracts_gross")) / SCALE
+        f.usd = _num(g("usdGross", "usd_gross")) / SCALE
+        f.fee = _num(g("usdFee", "usd_fee")) / SCALE
+
+    async def _final(self, order_id, eligible_at):
+        """Poll POST /orders/status/batch from eligibleAt until the order leaves DELAYED."""
+        due = _iso_ms(eligible_at or "") or now_ms()
+        await asyncio.sleep(max(0.0, (due - now_ms()) / 1000) + 0.05)
+        end = time.time() + LIMITLESS_FINAL_WAIT_S
+        while time.time() < end:
+            try:
+                js = await self.http.post("/orders/status/batch", {"items": [{"orderId": order_id}]})
+                res = (js.get("results") or [{}])[0]
+                ex = (res.get("data") or {}).get("execution") if res.get("status") == "found" else None
+                if ex and ex.get("settlementStatus") not in ("DELAYED", None):
+                    return ex
+            except Exception:
+                pass
+            await asyncio.sleep(0.15)
+        return None
+
+    async def buy(self, leg):
+        return await self._order("BUY", leg.token, leg.shares, leg.max_price, leg.slug)
+
+    async def sell(self, token, shares, min_price, slug=None):
+        return await self._order("SELL", token, shares, min_price, slug)
+
+
+# ---------- dry run ----------
+
+class DryVenue:
+    """Places nothing. Reports every buy as filled at the planned prices (an optimistic fill: the paper
+    trading in the recorder measures what reaction delays cost) and every sell at its limit price."""
+
+    def __init__(self, name, cash=50.0, log=print):
+        self.name, self._cash, self.log = name, cash, log
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def cash(self):
+        return self._cash
+
+    async def prepare(self, slug):
+        pass
+
+    async def buy(self, leg):
+        t = now_ms()
+        self._cash -= leg.usd
+        return Fill(self.name, "BUY", leg.token, leg.shares, leg.usd, status="dry", sent_ms=t, done_ms=t)
+
+    async def sell(self, token, shares, min_price, slug=None):
+        t = now_ms()
+        self._cash += shares * min_price
+        return Fill(self.name, "SELL", token, shares, shares * min_price, status="dry", sent_ms=t, done_ms=t)
