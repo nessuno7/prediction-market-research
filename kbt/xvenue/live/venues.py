@@ -118,9 +118,8 @@ class PolymarketVenue:
         try:
             r = await self.c.place_market_order(token_id=leg.token, side="BUY", amount=str(_cents_down(leg.usd)),
                                                 max_price=str(leg.max_price), order_type="FOK")
-        except Exception as e:                        # sent or not: we can't tell, so the bot halts
-            return Fill(self.name, "BUY", leg.token, error=f"{type(e).__name__}: {e}"[:200], sent_ms=sent,
-                        done_ms=now_ms(), unknown=True)
+        except Exception as e:
+            return self._error("BUY", leg.token, e, sent)
         return self._fill("BUY", leg.token, r, sent)
 
     async def sell(self, token, shares, min_price, slug=None):
@@ -129,9 +128,16 @@ class PolymarketVenue:
             r = await self.c.place_market_order(token_id=token, side="SELL", shares=str(int(shares * 100) / 100),
                                                 min_price=str(min_price), order_type="FAK")
         except Exception as e:
-            return Fill(self.name, "SELL", token, error=f"{type(e).__name__}: {e}"[:200], sent_ms=sent,
-                        done_ms=now_ms(), unknown=True)
+            return self._error("SELL", token, e, sent)
         return self._fill("SELL", token, r, sent)
+
+    def _error(self, side, token, e, sent):
+        """A refusal the server answered (RequestRejectedError) or a check before signing (UserInputError)
+        means nothing traded; any other error may have happened after the order went out."""
+        from polymarket.errors import RequestRejectedError, UserInputError
+        refused = isinstance(e, (RequestRejectedError, UserInputError))
+        return Fill(self.name, side, token, status="rejected" if refused else "error",
+                    error=f"{type(e).__name__}: {e}"[:300], sent_ms=sent, done_ms=now_ms(), unknown=not refused)
 
 
 # ---------- Limitless ----------

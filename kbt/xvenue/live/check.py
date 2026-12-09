@@ -32,6 +32,26 @@ def _ok(flag):
     return "OK " if flag else "-- "
 
 
+def wallet_owner(c):
+    """Public addresses only: the key's address, the given wallet, and the wallets this key would own."""
+    from polymarket._internal import wallet as w
+    ctx = c._ctx
+    signer = ctx.signer.address
+    cfg_ = ctx.environment_config.wallet_derivation
+    cands = {}
+    for name, fn in (("deposit wallet", w.derive_beacon_deposit_wallet_address),
+                     ("deposit wallet (old)", w.derive_uups_deposit_wallet_address),
+                     ("proxy (email login)", w.derive_proxy_wallet_address),
+                     ("safe (browser wallet)", w.derive_safe_wallet_address)):
+        try:
+            cands[name] = fn(signer, cfg_)
+        except Exception as e:
+            cands[name] = f"? ({type(e).__name__})"
+    return {"signer": signer, "wallet": str(ctx.wallet), "wallet_type": ctx.wallet_type,
+            "signer_type": getattr(ctx, "signer_type", "?"), "candidates": cands,
+            "ok": getattr(ctx, "signer_type", "OWNER") == "OWNER"}
+
+
 async def check_polymarket(creds, out):
     from kbt.xvenue.live.venues import PolymarketVenue
     out("\nPOLYMARKET")
@@ -44,8 +64,16 @@ async def check_polymarket(creds, out):
     good = True
     try:
         c = v.c
-        out(f"  OK  signed in; signer {c.signer if isinstance(c.signer, str) else getattr(c.signer, 'address', '?')}"
-            f", account wallet {c.wallet}, wallet type {c.wallet_type}")
+        owner = wallet_owner(c)
+        good &= owner["ok"]
+        out(f"  {_ok(owner['ok'])} key address {owner['signer']}; POLYMARKET_WALLET {owner['wallet']} -> "
+            f"{owner['wallet_type']} ({owner['signer_type']})")
+        if not owner["ok"]:
+            out("      POLYMARKET_WALLET is not an account wallet of this key. Wallets this key would own:")
+            for k, a in owner["candidates"].items():
+                out(f"        {k:<22} {a}")
+            out("      Put the one your polymarket.com profile shows in POLYMARKET_WALLET. If none matches, the key")
+            out("      in POLYMARKET_PRIVATE_KEY is not the one that controls the Polymarket account.")
         cash = await v.cash()
         good &= cash > 1
         out(f"  {_ok(cash > 1)} trading balance (pUSD): ${cash:,.2f}")

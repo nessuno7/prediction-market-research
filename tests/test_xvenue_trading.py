@@ -287,3 +287,32 @@ def test_credentials_errors_name_variables_not_values(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as e:
         credmod.load_trade_credentials(("polymarket",), env_file=tmp_path / "none.env")
     assert "POLYMARKET_PRIVATE_KEY" in str(e.value) and "secretvalue" not in str(e.value)
+
+
+def test_polymarket_wallet_owner_diagnosis():
+    pytest.importorskip("polymarket")
+    from eth_account import Account
+    from polymarket._internal import wallet as w
+    from polymarket._internal.environment import get_environment_config
+    from kbt.xvenue.live.check import wallet_owner
+    from polymarket.environments import PRODUCTION
+    cfg = get_environment_config(PRODUCTION).wallet_derivation
+    signer = Account.create().address                              # a throwaway key, never used on any venue
+    dep = w.derive_beacon_deposit_wallet_address(signer, cfg)
+    for wallet, ok in ((dep, True), (Account.create().address, False)):
+        cls = w.classify_account(signer=signer, wallet=wallet, config=cfg)
+        ctx = SimpleNamespace(signer=SimpleNamespace(address=signer), wallet=wallet, wallet_type=cls.wallet_type,
+                              signer_type=cls.signer_type, environment_config=SimpleNamespace(wallet_derivation=cfg))
+        r = wallet_owner(SimpleNamespace(_ctx=ctx))
+        assert r["ok"] is ok and r["candidates"]["deposit wallet"] == dep
+
+
+def test_polymarket_refusal_is_not_unknown():
+    pytest.importorskip("polymarket")
+    from polymarket.errors import RequestRejectedError
+    v = PolymarketVenue(None)
+    err = RequestRejectedError("the order signer address has to be the address of the API KEY", status=400)
+    f = v._error("BUY", "P1", err, 0)
+    assert f.status == "rejected" and not f.unknown
+    f = v._error("BUY", "P1", ConnectionError("reset"), 0)
+    assert f.unknown
