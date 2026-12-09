@@ -75,6 +75,13 @@ TRADE_COLS = ["recv_ms", "venue_ts_ms", "venue", "market_id", "outcome", "side",
               "tx_hash"]
 ORACLE_COLS = ["recv_ms", "venue_ts_ms", "venue", "market_id", "source", "value"]
 EVENT_COLS = ["recv_ms", "venue", "event", "detail"]
+PAPER_BASE = ["recv_ms", "open_ms", "close_ms", "duration_s", "series", "group_key", "market_close_ms", "buy_yes_on",
+              "buy_no_on", "open_edge", "open_shares", "open_cost", "open_profit", "open_yes_px", "open_no_px",
+              "max_profit", "updates"]
+
+
+def paper_cols(delays):
+    return PAPER_BASE + [f"d{d:g}_{x}" for d in delays for x in ("filled", "shares", "cost", "profit", "edge")]
 
 
 def scfg():
@@ -460,6 +467,11 @@ class Stream:
         self.pm_assets: Dict[str, Tuple[str, int]] = {}        # token id -> (market id, outcome)
         self.stats = Counter()
         self.open_opps: Dict[Tuple[str, str, str], tuple] = {}   # (group key, yes venue, no venue) -> last logged
+        self.paper_series = set(getattr(self.sc, "paper_series", ()) or ())
+        self.paper_delays = sorted(float(d) for d in (getattr(self.sc, "paper_delays_s", ()) or ()))
+        self.paper_eps: Dict[Tuple[str, str, str], dict] = {}     # open paper episodes
+        self.paper_total = Counter()                                   # since start, for the status line
+        self.paper_sink = Sink(root, "paper", paper_cols(self.paper_delays))
         self.changed = {v: asyncio.Event() for v in ("polymarket", "limitless", "predictfun")}
         self.stop = asyncio.Event()
         self.pool = ThreadPoolExecutor(max_workers=2)      # discovery (REST) and file writes
@@ -501,6 +513,8 @@ class Stream:
                     self.pm_assets.pop(tok, None)
             self.event(m.venue, "drop", m.member_id)
             self.changed[m.venue].set()
+            if not g:
+                self.paper_close_all(now, {m.group_key})
         return gone
 
     def watching(self, venue, now=None):
@@ -559,6 +573,7 @@ class Stream:
                     if k in self.open_opps:
                         del self.open_opps[k]
                         self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, None)
+                        self._paper_close(k, recv_ms)
                     continue
                 edge, shares, profit, cost, ypx, npx = hit
                 sig = (round(edge, 6), round(shares, 4), ypx, npx)
@@ -566,8 +581,77 @@ class Stream:
                     continue
                 if k not in self.open_opps:
                     self.stats[f"opps_{group}"] += 1
+                    self._paper_open(k, g, recv_ms, hit)
+                else:
+                    self._paper_update(k, recv_ms, hit)
                 self.open_opps[k] = sig
                 self._log_opp(gk, va, vb, group, g[yes_v], g[no_v], recv_ms, hit)
+
+    # --- paper trading ---
+    # One row per opportunity episode of a paper-traded series: the gap as it opened, how long it lasted, and
+    # for each simulated reaction delay d whether it was still open d seconds later and what it offered then
+    # (the state in force at open + d; a trade takes it once, then the episode is done for that bot).
+
+    def _paper_open(self, k, g, recv_ms, hit):
+        lim = g.get("limitless")
+        series = lim.market.series if lim else None
+        if series not in self.paper_series:
+            return
+        gk, yes_v, no_v = k
+        self.paper_eps[k] = {"open_ms": recv_ms, "series": series, "group_key": gk,
+                             "market_close_ms": min(m.market.close_ts_ms or 0 for m in g.values()) or None,
+                             "buy_yes_on": g[yes_v].member_id, "buy_no_on": g[no_v].member_id,
+                             "open": hit, "hit": hit, "hit_ms": recv_ms, "max_profit": hit[2], "updates": 0,
+                             "fills": {}}
+        self._paper_fill(self.paper_eps[k], recv_ms)
+
+    def _paper_fill(self, ep, now_ms_):
+        """Fill every bot whose order would have arrived by now with the state in force at that moment."""
+        for d in self.paper_delays:
+            if d not in ep["fills"] and ep["open_ms"] + d * 1000 <= now_ms_:
+                ep["fills"][d] = ep["hit"]
+
+    def _paper_update(self, k, recv_ms, hit):
+        ep = self.paper_eps.get(k)
+        if ep is None:
+            return
+        self._paper_fill(ep, recv_ms - 1)          # bots arriving before this change saw the previous state
+        ep["hit"], ep["hit_ms"] = hit, recv_ms
+        ep["max_profit"] = max(ep["max_profit"], hit[2])
+        ep["updates"] += 1
+        self._paper_fill(ep, recv_ms)
+
+    def _paper_close(self, k, recv_ms, forced=False):
+        ep = self.paper_eps.pop(k, None)
+        if ep is None:
+            return
+        self._paper_fill(ep, recv_ms - 1)
+        e, sh, pr, co, ypx, npx = ep["open"]
+        row = {"recv_ms": recv_ms, "open_ms": ep["open_ms"], "close_ms": None if forced else recv_ms,
+               "duration_s": round((recv_ms - ep["open_ms"]) / 1000, 3), "series": ep["series"],
+               "group_key": ep["group_key"], "market_close_ms": ep["market_close_ms"],
+               "buy_yes_on": ep["buy_yes_on"], "buy_no_on": ep["buy_no_on"], "open_edge": round(e, 6),
+               "open_shares": round(sh, 4), "open_cost": round(co, 6), "open_profit": round(pr, 6),
+               "open_yes_px": ypx, "open_no_px": npx, "max_profit": round(ep["max_profit"], 6),
+               "updates": ep["updates"]}
+        for d in self.paper_delays:
+            f = ep["fills"].get(d)
+            row[f"d{d:g}_filled"] = f is not None
+            if f is not None:
+                row.update({f"d{d:g}_shares": round(f[1], 4), f"d{d:g}_cost": round(f[3], 6),
+                            f"d{d:g}_profit": round(f[2], 6), f"d{d:g}_edge": round(f[0], 6)})
+        self.paper_sink.add(row)
+        if not forced:
+            dur = row["duration_s"]
+            for name, ok in (("<0.5s", dur < 0.5), (">=0.5s", dur >= 0.5), (">=1s", dur >= 1), (">=2s", dur >= 2)):
+                if ok:
+                    self.paper_total[name] += pr
+                    self.paper_total[name + " n"] += 1
+
+    def paper_close_all(self, recv_ms, group_keys=None):
+        for k in [k for k in self.paper_eps if group_keys is None or k[0] in group_keys]:
+            self.open_opps.pop(k, None)
+            self._paper_close(k, recv_ms, forced=True)
 
     def _log_opp(self, gk, va, vb, group, by, bn, recv_ms, hit):
         edge, shares, profit, cost, ypx, npx = hit if hit else (None, 0.0, 0.0, 0.0, None, None)
@@ -832,17 +916,26 @@ class Stream:
 
     async def run_writer(self, status_every_s=60):
         loop = asyncio.get_running_loop()
-        last_status = time.time()
+        last_status = last_beat = time.time()
         while not self.stop.is_set():
             await self._sleep(self.sc.flush_s)
+            now = time.time()
+            if now - last_beat > self.sc.flush_s + 30:
+                # the machine slept (or the loop froze): books are stale until the feeds reconnect, so
+                # open paper episodes are cut and not counted
+                self.event("system", "gap", f"{now - last_beat:.0f}s")
+                self.paper_close_all(now_ms())
+            last_beat = now
             batches = [(sink, sink.take()) for sink in self.sinks()]     # swap buffers in the loop thread
             await loop.run_in_executor(self.pool, lambda: [sink.write(rows) for sink, rows in batches])
             if time.time() - last_status >= status_every_s:
                 self.log(self.status(time.time() - last_status))
+                self.event("system", "heartbeat")
                 last_status = time.time()
 
     def sinks(self):
-        return (self.books_sink, self.trades_sink, self.opps_sink, self.oracle_sink, self.events_sink)
+        return (self.books_sink, self.trades_sink, self.opps_sink, self.oracle_sink, self.events_sink,
+                self.paper_sink)
 
     def flush(self):
         for s in self.sinks():
@@ -862,6 +955,10 @@ class Stream:
         if self.discovery.errors:
             msg += f", discovery errors {dict(self.discovery.errors)}"
             self.discovery.errors.clear()
+        if self.paper_series:
+            t = self.paper_total
+            msg += ("\n           paper BTC (profit at open, by how long the gap lasted): "
+                    + ", ".join(f"{b} {t[b + ' n']} ${t[b]:.2f}" for b in ("<0.5s", ">=0.5s", ">=1s", ">=2s")))
         self.stats.clear()
         return msg
 
@@ -883,6 +980,7 @@ class Stream:
             await asyncio.wait(tasks, timeout=15)
             for t in tasks:
                 t.cancel()
+            self.paper_close_all(now_ms())
             self.flush()
             self.pool.shutdown(wait=False)
 

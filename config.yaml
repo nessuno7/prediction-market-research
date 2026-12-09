@@ -170,3 +170,5 @@ xvenue:
       - doge-daily-price
       - bnb-daily-price
     risky_assets: [btc, eth, bnb] # Predict.fun 5m (Chainlink spot, not TWAP): the separate risky group
+    paper_series: [btc-5min-price, btc-15min-price]   # paper traded (Polymarket vs Limitless)
+    paper_delays_s: [0, 0.5, 1, 2]  # simulated bots: seconds from a gap opening to both orders arriving

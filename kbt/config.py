@@ -170,6 +170,8 @@ class XStream:
     flush_s: float
     limitless_series: Tuple[str, ...]
     risky_assets: Tuple[str, ...]
+    paper_series: Tuple[str, ...]
+    paper_delays_s: Tuple[float, ...]
 
 
 @dataclass(frozen=True)

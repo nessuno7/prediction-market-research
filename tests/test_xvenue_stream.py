@@ -195,3 +195,84 @@ def test_deep_level_change_skips_top_rebuild():
     assert b.changed(2) and b.last_top[0] == ((0.50, 1), (0.49, 3))
     b.set_level("bid", 0.50, 0, 4)                         # removing the best pulls 0.48 into view
     assert b.changed(2) and b.last_top[0] == ((0.49, 3), (0.48, 1))
+
+
+def test_paper_trading_fills_by_delay(tmp_path):
+    sc = SimpleNamespace(**{**vars(SC), "paper_series": ("btc-5min-price",), "paper_delays_s": (0, 0.5, 1, 2)})
+    s = stream.Stream(tmp_path, sc=sc, log=None, predictfun_on=False)
+    members = group()
+    members[1].market.series = "btc-5min-price"
+    s.add_members(members)
+    t = 10_000
+    pm = {"event_type": "book", "asset_id": "111", "timestamp": "1", "hash": "h",
+          "bids": [{"price": "0.53", "size": "30"}], "asks": [{"price": "0.54", "size": "100"}]}
+    lim = {"marketSlug": "btc-5m", "version": 7, "timestamp": "2026-12-04T00:00:01.000Z",
+           "orderbook": {"bids": [{"price": 0.49, "size": 100_000_000}], "asks": [{"price": 0.50, "size": 10_000_000}]}}
+    s.handle_polymarket(json.dumps(pm), t - 5)
+    s.handle_limitless_book(lim, t)                          # opens: YES on Limitless at 0.50, NO on Polymarket
+    first = s.opps_sink.buf[-1]
+    deeper = {**lim, "orderbook": {**lim["orderbook"], "asks": [{"price": 0.50, "size": 20_000_000}]}}
+    s.handle_limitless_book(deeper, t + 700)                 # same prices, twice the size
+    gone = {**lim, "orderbook": {**lim["orderbook"], "asks": [{"price": 0.60, "size": 20_000_000}]}}
+    s.handle_limitless_book(gone, t + 1500)                  # closes after 1.5 s
+    (row,) = s.paper_sink.buf
+    assert row["duration_s"] == 1.5 and row["series"] == "btc-5min-price" and row["updates"] == 1
+    assert row["open_shares"] == first["shares"] == 10.0 and row["open_profit"] == first["profit"]
+    assert (row["d0_filled"], row["d0.5_filled"], row["d1_filled"], row["d2_filled"]) == (True, True, True, False)
+    assert row["d0.5_shares"] == 10.0 and row["d1_shares"] == 20.0      # the 1 s bot saw the deeper book
+    assert row["d1_profit"] == pytest.approx(2 * row["d0_profit"])
+    tot = s.paper_total
+    assert tot["<0.5s n"] == 0 and tot[">=0.5s n"] == tot[">=1s n"] == 1 and tot[">=2s n"] == 0
+    assert tot[">=1s"] == pytest.approx(first["profit"])
+    s.pool.shutdown()
+
+
+def test_paper_ignores_other_series_and_cuts_on_drop(tmp_path):
+    sc = SimpleNamespace(**{**vars(SC), "paper_series": ("btc-15min-price",), "paper_delays_s": (0, 1)})
+    s = stream.Stream(tmp_path, sc=sc, log=None, predictfun_on=False)
+    members = group()
+    members[1].market.series = "btc-5min-price"              # not paper traded
+    s.add_members(members)
+    pm = {"event_type": "book", "asset_id": "111", "timestamp": "1", "hash": "h",
+          "bids": [{"price": "0.53", "size": "30"}], "asks": [{"price": "0.54", "size": "100"}]}
+    s.handle_polymarket(json.dumps(pm), 1)
+    s.handle_limitless_book({"marketSlug": "btc-5m", "version": 7, "timestamp": "2026-12-04T00:00:01.000Z",
+                             "orderbook": {"bids": [{"price": 0.49, "size": 1e8}],
+                                           "asks": [{"price": 0.50, "size": 1e7}]}}, 2)
+    assert s.opps_sink.buf and not s.paper_eps
+    members[1].market.series = "btc-15min-price"
+    s.open_opps.clear()
+    s.handle_limitless_book({"marketSlug": "btc-5m", "version": 8, "timestamp": "2026-12-04T00:00:02.000Z",
+                             "orderbook": {"bids": [{"price": 0.49, "size": 1e8}],
+                                           "asks": [{"price": 0.50, "size": 2e7}]}}, 3)
+    assert len(s.paper_eps) == 1
+    s.drop_finished(T0 + 400_000)                            # market over: the open episode is cut, not counted
+    (row,) = s.paper_sink.buf
+    assert row["close_ms"] is None and not s.paper_eps and s.paper_total[">=1s n"] == 0
+    s.pool.shutdown()
+
+
+def test_paper_report_reads_sink_output(tmp_path):
+    from kbt.xvenue import paper
+    sc = SimpleNamespace(**{**vars(SC), "paper_series": ("btc-5min-price",), "paper_delays_s": (0, 0.5, 1, 2)})
+    s = stream.Stream(tmp_path, sc=sc, log=None, predictfun_on=False)
+    members = group()
+    members[1].market.series = "btc-5min-price"
+    s.add_members(members)
+    t = T0 + 10_000
+    s.handle_polymarket(json.dumps({"event_type": "book", "asset_id": "111", "timestamp": "1", "hash": "h",
+                                    "bids": [{"price": "0.53", "size": "30"}],
+                                    "asks": [{"price": "0.54", "size": "100"}]}), t - 5)
+    lim = {"marketSlug": "btc-5m", "version": 7, "timestamp": "2026-12-04T00:00:01.000Z",
+           "orderbook": {"bids": [{"price": 0.49, "size": 1e8}], "asks": [{"price": 0.50, "size": 1e7}]}}
+    s.handle_limitless_book(lim, t)
+    s.handle_limitless_book({**lim, "orderbook": {**lim["orderbook"], "asks": [{"price": 0.6, "size": 1e7}]}}, t + 1200)
+    for i in range(30):
+        s.events_sink.add({"recv_ms": t + i * 60_000, "venue": "system", "event": "heartbeat", "detail": None})
+    s.flush()
+    s.pool.shutdown()
+    p, hours, n_cut = paper.load(tmp_path)
+    assert len(p) == 1 and hours == 0.5 and n_cut == 0
+    text = paper.report(p, hours, n_cut, (0, 0.5, 1, 2))
+    assert ">=1s" in text and "btc-5min-price" in text and "per hour" in text
+    print(text)
