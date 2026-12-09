@@ -152,23 +152,12 @@ xvenue:
     relist_s: 300                 # full Limitless relisting, catches hourly/daily markets listed early
     retry_missing_s: 20           # a market not listed yet is asked for again after this long
     flush_s: 5
-    limitless_series:             # tier A crypto (same Chainlink TWAP stream as Polymarket)
-      - btc-5min-price
-      - eth-5min-price
-      - btc-15min-price
+    limitless_series:             # tier A crypto (same Chainlink TWAP stream as Polymarket); narrowed on
+      - btc-5min-price            # 2026-12-09 to the series that showed profit (BTC 5m/15m, ETH 5m/15m/hourly).
+      - btc-15min-price           # Other tier A series: sol/xrp/doge/bnb/btc-hourly-price and
+      - eth-5min-price            # {btc,eth,sol,xrp,doge,bnb}-daily-price
       - eth-15min-price
-      - btc-hourly-price
       - eth-hourly-price
-      - sol-hourly-price
-      - xrp-hourly-price
-      - doge-hourly-price
-      - bnb-hourly-price
-      - btc-daily-price
-      - eth-daily-price
-      - sol-daily-price
-      - xrp-daily-price
-      - doge-daily-price
-      - bnb-daily-price
     risky_assets: [btc, eth, bnb] # Predict.fun 5m (Chainlink spot, not TWAP): the separate risky group
     paper_series: [btc-5min-price, btc-15min-price]   # paper traded (Polymarket vs Limitless)
     paper_delays_s: [0, 0.5, 1, 2]  # simulated bots: seconds from a gap opening to both orders arriving
