@@ -513,3 +513,41 @@ def test_dashboard_summary_and_partial_log(tmp_path):
     assert out["locked_open"] == pytest.approx(0.2)                    # x2: 5 shares paid out for $4.80
     by = {x["id"]: x for x in out["trades"]}
     assert (by["x0"]["state"], by["x2"]["state"], by["x1"]["state"]) == ("settled", "open", "closed")
+
+
+WEBSITE_CLAIM = ("0x01b7037c000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913" + "0" * 64
+                 + "8e67a52e8aea7823904bdb9b9770415318cf4eb84c20e7513431e320567870e2" + "0" * 62 + "80"
+                 + "0" * 63 + "2" + "0" * 63 + "1" + "0" * 63 + "2")
+
+
+def test_redeem_data_matches_the_websites_claim():
+    from kbt.xvenue.live import chain
+    # the call part of a real claim sent from the Limitless website (it appends an attribution tag after it)
+    assert chain.redeem_data("0x8e67a52e8aea7823904bdb9b9770415318cf4eb84c20e7513431e320567870e2") == WEBSITE_CLAIM
+
+
+def test_limitless_claim_redeems_only_unclaimed_resolved_winners(monkeypatch):
+    from kbt.xvenue import limitless
+    from kbt.xvenue.live import chain
+    hist = [{"strategy": "Market Buy", "market": {"slug": s}} for s in ("won", "lost", "open", "done", "won")]
+    hist.append({"strategy": "Claim", "market": {"slug": "done"}})
+    mk = {s: SimpleNamespace(raw={"conditionId": f"0x{s}", "winningOutcomeIndex": None if s == "open" else 1},
+                             token_ids=[f"{s}-0", f"{s}-1"]) for s in ("won", "lost", "open", "done")}
+    held = {"won-1": 25.33, "lost-1": 0.0}
+    sent = []
+    monkeypatch.setattr(limitless, "get_market", lambda slug: mk[slug])
+    monkeypatch.setattr(chain, "resolved_on_chain", lambda cid: True)
+    monkeypatch.setattr(chain, "ctf_balance", lambda owner, tok: held.get(tok, 0.0))
+    monkeypatch.setattr(chain, "send_tx", lambda key, to, data: sent.append((to, data)) or ("0xhash", True))
+    v = LimitlessVenue(SimpleNamespace(lim_key=SimpleNamespace(value="k")))
+    v.account = SimpleNamespace(address="0xme")
+
+    async def hist_get(path):
+        return {"data": hist, "nextCursor": None}
+    v.http = SimpleNamespace(get=hist_get)
+    assert asyncio.run(v.claim(send=False)) == [("0xwon", "won", 25.33, "claimable")] and sent == []
+    (r,) = asyncio.run(v.claim())
+    assert r[:3] == ("0xwon", "won", 25.33) and r[3].startswith("confirmed")
+    assert sent == [(chain.CTF_BASE, chain.redeem_data("0xwon"))]
+    assert v.nothing_to_claim == {"lost"}
+    assert asyncio.run(v.claim(done={"0xwon"})) == []                 # already claimed this run

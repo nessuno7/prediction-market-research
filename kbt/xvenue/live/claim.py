@@ -3,8 +3,9 @@
     python -m kbt.xvenue.live.claim            # list what can be claimed, then claim it
     python -m kbt.xvenue.live.claim --list     # only list
 
-Polymarket: redeems every resolved position that pays something (gas-free for this account type). Limitless
-pays resolved positions out on its own, so this only lists any Limitless positions still open.
+Polymarket: redeems every resolved position that pays something (gas-free for this account type).
+Limitless: redeems winning shares of resolved markets from the wallet, the same transaction the website's
+Claim button sends (a fraction of a cent of ETH gas on Base).
 """
 import argparse
 import asyncio
@@ -25,13 +26,16 @@ async def run(list_only=False, out=print):
             f"${sum(float(p.current_value) for p in wins):.2f}")
         for p in wins:
             out(f"  {p.slug} {p.outcome}: {float(p.current_size):g} shares, ${float(p.current_value):.2f}")
-        pos = await lm.http.get("/portfolio/positions")
-        out(f"Limitless: {len(pos.get('clob') or [])} position(s) still open (resolved ones are paid out automatically)")
-        if list_only or not wins:
+        for cid, slug, usd, outcome in await lm.claim(send=False):
+            out(f"Limitless: {slug}: ${usd:.2f} {outcome}")
+        if list_only:
             return
-        for cid, slug, usd, outcome in await pm.claim():
-            out(f"  claimed ${usd:.2f} from {slug}: {outcome}")
-        out(f"Polymarket cash now ${await pm.cash():.2f}")
+        for name, v in (("Polymarket", pm), ("Limitless", lm)):
+            res = await v.claim()
+            out(f"{name}: {len(res)} claim(s)")
+            for cid, slug, usd, outcome in res:
+                out(f"  ${usd:.2f} from {slug}: {outcome}")
+        out(f"cash now: Polymarket ${await pm.cash():.2f}, Limitless ${await lm.cash():.2f}")
     finally:
         await pm.close()
         await lm.close()

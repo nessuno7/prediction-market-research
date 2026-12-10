@@ -202,6 +202,7 @@ class LimitlessVenue:
         self.creds = creds
         self.http = self.oc = self.account = None
         self.pending = {}         # token -> order ids of buys matched but maybe not on-chain yet
+        self.nothing_to_claim = set()   # resolved markets where the wallet holds no winning shares
 
     async def start(self):
         from eth_account import Account
@@ -342,10 +343,55 @@ class LimitlessVenue:
             if ids:
                 await asyncio.sleep(0.5)
 
-    async def claim(self, done=()):
-        """Nothing to do: Limitless pays resolved positions out to the wallet on its own (seen 2026-12-09:
-        a winning BTC 15m position was paid in USDC with no claim, and the position list went empty)."""
-        return []
+    async def _history(self, pages=3):
+        out, cursor = [], None
+        for _ in range(pages):
+            h = await self.http.get("/portfolio/history" + (f"?cursor={cursor}" if cursor else ""))
+            out += h.get("data") or []
+            cursor = h.get("nextCursor")
+            if not cursor:
+                break
+        return out
+
+    async def claim(self, done=(), send=True):
+        """Claim resolved winnings (with send=False, only report what would be claimed): for each market bought recently (account history) and not claimed yet,
+        if the market is resolved on-chain and the wallet holds winning shares, send redeemPositions from the
+        wallet, the same transaction the website sends (a fraction of a cent of ETH gas on Base). Skips
+        condition ids in `done`. Returns [(condition id, slug, dollars, outcome or error)]."""
+        from kbt.xvenue import limitless
+        from kbt.xvenue.live import chain
+        hist = await self._history()
+        claimed = {(e.get("market") or {}).get("slug") for e in hist if e.get("strategy") == "Claim"}
+        bought = []
+        for e in hist:
+            slug = (e.get("market") or {}).get("slug")
+            if (slug and "Buy" in (e.get("strategy") or "") and slug not in claimed and slug not in bought
+                    and slug not in self.nothing_to_claim):
+                bought.append(slug)
+        out = []
+        for slug in bought:
+            cid = None
+            try:
+                m = await asyncio.to_thread(limitless.get_market, slug)
+                cid, win = m.raw.get("conditionId"), m.raw.get("winningOutcomeIndex")
+                if not cid or cid in done or win is None:
+                    continue
+                if not await asyncio.to_thread(chain.resolved_on_chain, cid):
+                    continue
+                value = await asyncio.to_thread(chain.ctf_balance, self.address, m.token_ids[int(win)])
+                if value < 0.000001:
+                    self.nothing_to_claim.add(slug)
+                    continue
+                if not send:
+                    out.append((cid, slug, value, "claimable"))
+                    continue
+                h, ok = await asyncio.to_thread(chain.send_tx, self.creds.lim_key.value, chain.CTF_BASE,
+                                                chain.redeem_data(cid))
+                out.append((cid, slug, value, {True: "confirmed", False: "error: reverted",
+                                               None: "sent, not yet mined"}[ok] + f" {h}"))
+            except Exception as e:
+                out.append((cid, slug, 0.0, f"error {type(e).__name__}: {e}"[:200]))
+        return out
 
     async def sell(self, token, shares, min_price, slug=None):
         await self._settled(token)

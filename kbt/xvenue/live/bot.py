@@ -17,8 +17,8 @@ actual resolution, so a market that resolves differently on the two venues shows
 Any order whose outcome can't be known (an error after sending, Limitless never reporting a final state)
 halts the bot; check the positions on the websites, then restart with --clear-halt.
 
-Live mode claims resolved Polymarket winnings every 5 minutes and after each settlement (Limitless pays out
-on its own).
+Live mode claims resolved winnings on both venues every 5 minutes and after each settlement (Limitless:
+a redeem transaction from the wallet, a fraction of a cent of ETH gas on Base).
 
 Log: data/xvenue/live/<mode>/<UTC date>/attempts.csv.gz and settled.csv.gz; state in data/xvenue/live/<mode>/state.json.
 """
