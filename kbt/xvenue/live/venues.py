@@ -179,6 +179,7 @@ class LimitlessVenue:
     def __init__(self, creds):
         self.creds = creds
         self.http = self.oc = self.account = None
+        self.pending = {}         # token -> order ids of buys matched but maybe not on-chain yet
 
     async def start(self):
         from eth_account import Account
@@ -286,11 +287,43 @@ class LimitlessVenue:
             await asyncio.sleep(0.15)
         return None
 
+    SETTLE_WAIT_S = 20.0          # how long a sell waits for an earlier buy of the same token to be mined
+    SELL_RETRY_S = 8.0            # then how long it retries while the share balance still reads short
+    ONCHAIN = ("MINED", "CONFIRMED", "FAILED")
+
     async def buy(self, leg):
-        return await self._order("BUY", leg.token, leg.shares, leg.max_price, leg.slug)
+        f = await self._order("BUY", leg.token, leg.shares, leg.max_price, leg.slug)
+        if f.shares > 0 and f.order_id:
+            self.pending.setdefault(leg.token, []).append(f.order_id)
+        return f
+
+    async def _settled(self, token):
+        """Wait until earlier buys of `token` are mined: a match is reported first and the shares reach the
+        wallet with the on-chain settlement, and a sell before that is refused for lack of balance."""
+        ids = self.pending.pop(token, [])
+        end = time.time() + self.SETTLE_WAIT_S
+        while ids and time.time() < end:
+            try:
+                js = await self.http.post("/orders/status/batch", {"items": [{"orderId": i} for i in ids]})
+                done = set()
+                for res in js.get("results") or []:
+                    ex = (res.get("data") or {}).get("execution") or {}
+                    if ex.get("settlementStatus") in self.ONCHAIN:
+                        done.add(res.get("orderId"))
+                ids = [i for i in ids if i not in done]
+            except Exception:
+                pass
+            if ids:
+                await asyncio.sleep(0.5)
 
     async def sell(self, token, shares, min_price, slug=None):
-        return await self._order("SELL", token, shares, min_price, slug)
+        await self._settled(token)
+        end = time.time() + self.SELL_RETRY_S
+        while True:
+            f = await self._order("SELL", token, shares, min_price, slug)
+            if "Insufficient conditional token balance" not in f.error or time.time() > end:
+                return f
+            await asyncio.sleep(1.0)
 
 
 # ---------- dry run ----------

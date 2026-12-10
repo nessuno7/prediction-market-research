@@ -352,3 +352,33 @@ def test_polymarket_sell_waits_for_settlement_and_retries():
     assert v.c.waited == ["b"] and b.shares == 6.3125
     assert (s.status, s.shares, s.usd) == ("matched", 6.31, 0.95)
     assert [c["side"] for c in v.c.calls] == ["BUY", "SELL", "SELL"]
+
+
+def test_limitless_sell_waits_until_buy_is_mined_and_retries():
+    from kbt.xvenue.live.venues import Leg
+    v = LimitlessVenue(None)
+    v.SELL_RETRY_S = 5
+    calls, polls = [], []
+
+    async def order(side, token, shares, price, slug):
+        calls.append(side)
+        if side == "BUY":
+            return Fill("limitless", "BUY", token, 9.888, 0.445, order_id="b1", status="MATCHED")
+        if calls.count("SELL") == 1:
+            return Fill("limitless", "SELL", token, status="http_400",
+                        error="ValidationError: Insufficient conditional token balance for this order.")
+        return Fill("limitless", "SELL", token, shares, 0.3, order_id="s1", status="MATCHED")
+
+    class Http:
+        async def post(self, path, body):
+            polls.append(body)
+            st = "MATCHED" if len(polls) == 1 else "MINED"
+            return {"results": [{"status": "found", "orderId": "b1", "data": {"execution": {"settlementStatus": st}}}]}
+
+    v._order, v.http = order, Http()
+
+    async def go():
+        b = await v.buy(Leg("limitless", "T", 9.888, 0.05, 0.5, "slug"))
+        return await v.sell("T", b.shares, 0.02, "slug")
+    s = asyncio.run(go())
+    assert len(polls) == 2 and calls == ["BUY", "SELL", "SELL"] and s.shares == 9.888 and v.pending == {}
