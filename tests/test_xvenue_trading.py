@@ -436,6 +436,12 @@ def test_polymarket_sell_waits_for_settlement_and_retries():
                 raise RequestRejectedError("not enough balance / allowance: the balance is not enough", status=400)
             return SimpleNamespace(ok=True, order_id="s", status="matched", making_amount=6.31, taking_amount=0.95)
 
+        async def create_market_order(self, **kw):              # buys: signed first, then posted
+            return kw
+
+        async def post_order(self, signed):
+            return await self.place_market_order(**signed)
+
         async def wait_for_order_fill_settlement(self, order, timeout_s=30):
             self.waited.append(order.order_id)
             return ("0xtx",)
@@ -450,6 +456,8 @@ def test_polymarket_sell_waits_for_settlement_and_retries():
         return b, s
     b, s = asyncio.run(go())
     assert v.c.waited == ["b"] and b.shares == 6.3125
+    assert b.timing.startswith("prepare ") and ", send " in b.timing
+    assert v.c.calls[0]["max_price"] == "0.17" and v.c.calls[0]["order_type"] == "FOK"
     assert (s.status, s.shares, s.usd) == ("matched", 6.31, 0.95)
     assert [c["side"] for c in v.c.calls] == ["BUY", "SELL", "SELL"]
 

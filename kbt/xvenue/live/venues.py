@@ -51,6 +51,7 @@ class Fill:
     done_ms: int = 0
     unknown: bool = False
     raw: str = ""            # the venue's response, trimmed, for checking how fills are reported
+    timing: str = ""         # where the order's time went (Polymarket: preparing/signing vs sending)
 
 
     @property
@@ -119,14 +120,28 @@ class PolymarketVenue:
             f.unknown, f.error = True, f"unexpected status {r.status}"
         return f
 
+    async def prepare(self, token):
+        """Load the market's order details (tick size, fees, exchange) into the client's cache by signing an
+        order that is never sent, so the first real order doesn't spend ~0.6 s fetching them."""
+        await self.c.create_market_order(token_id=token, side="BUY", amount="1", max_price="0.5", order_type="FAK")
+
     async def buy(self, leg):
         sent = now_ms()
+        t0 = time.perf_counter()
+        t1 = None
         try:
-            r = await self.c.place_market_order(token_id=leg.token, side="BUY", amount=str(_cents_down(leg.usd)),
-                                                max_price=str(round(leg.max_price, 2)), order_type=leg.order_type)
+            signed = await self.c.create_market_order(token_id=leg.token, side="BUY",
+                                                      amount=str(_cents_down(leg.usd)),
+                                                      max_price=str(round(leg.max_price, 2)),
+                                                      order_type=leg.order_type)
+            t1 = time.perf_counter()
+            r = await self.c.post_order(signed)
         except Exception as e:
-            return self._error("BUY", leg.token, e, sent)
+            f = self._error("BUY", leg.token, e, sent)
+            f.timing = self._timing(t0, t1)
+            return f
         f = self._fill("BUY", leg.token, r, sent)
+        f.timing = self._timing(t0, t1)
         if f.shares > 0:
             self.pending.setdefault(leg.token, []).append(r)
         return f
@@ -158,6 +173,13 @@ class PolymarketVenue:
             await asyncio.sleep(1.0)
 
     CLAIM_WAIT_S = 120.0
+
+    @staticmethod
+    def _timing(t0, t1):
+        t2 = time.perf_counter()
+        if t1 is None:
+            return f"failed while preparing after {1000 * (t2 - t0):.0f} ms"
+        return f"prepare {1000 * (t1 - t0):.0f} ms, send {1000 * (t2 - t1):.0f} ms"
 
     async def claim(self, done=()):
         """Redeem every resolved position that pays something (winning shares) into cash. Gas-free for this

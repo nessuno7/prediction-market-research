@@ -61,7 +61,7 @@ class Limits:
     max_daily_loss: float = 15.0
     min_edge: float = 0.01            # per share, after fees, for every level the plan uses
     min_profit: float = 0.05          # dollars per trade
-    min_s_to_close: float = 3.0
+    min_s_to_close: float = 30.0      # hedges near the close rarely work (paper: 6-8% within a minute)
     max_book_age_ms: int = 3000
     fee_reserve: float = 0.06         # cash kept aside for fees, as a fraction of a leg's cost
     hedge_slip: float = 0.03          # the Polymarket leg may pay this much over plan to match Limitless's fill
@@ -371,6 +371,9 @@ class Bot:
                 else:
                     fp = await self.v[pm.venue].buy(Leg(pm.venue, pl.token, want, cap, usd, pl.slug, "FAK"))
             self._record(row, pt, pm, fp)
+            if fp.timing:
+                self.log(f"[{self.mode}] {c['id']} Polymarket hedge: {fp.status} {fp.shares:g} sh "
+                         f"({fp.timing}); Limitless took {fl.done_ms - fl.sent_ms} ms")
             if fp.unknown:
                 row["result"] = "unknown_fill"
                 self.halt(f"trade {c['id']}: Polymarket hedge fill unknown ({fp.error or fp.status})")
@@ -498,12 +501,15 @@ class Bot:
             if self.live:
                 await self.refresh_cash()
             for m in list(self.stream.members.values()) if self.stream else []:
-                if m.venue == "limitless" and m.market.slug not in self.prepared:
-                    self.prepared.add(m.market.slug)
+                keys = [m.market.slug] if m.venue == "limitless" else list(m.market.token_ids)
+                for key in keys:
+                    if m.venue not in ("limitless", "polymarket") or key in self.prepared:
+                        continue
+                    self.prepared.add(key)
                     try:
-                        await self.v["limitless"].prepare(m.market.slug)
-                    except Exception:
-                        pass
+                        await self.v[m.venue].prepare(key)
+                    except Exception as e:
+                        self.log(f"[{self.mode}] {m.venue}: preparing {key[:20]} failed ({type(e).__name__})")
             top = ", ".join(f"{k} {n}" for k, n in self.skips.most_common(5))
             self.log(f"[{self.mode}] cash " + ", ".join(f"{k} ${v:.2f}" for k, v in self.cash.items())
                      + f"; open {len(self.state['open'])}; today ${self.state['realized_today']:+.2f}"
@@ -559,13 +565,16 @@ def main(argv=None):
     ap.add_argument("--max-daily-loss", type=float, default=d.max_daily_loss)
     ap.add_argument("--min-edge", type=float, default=d.min_edge)
     ap.add_argument("--min-profit", type=float, default=d.min_profit)
+    ap.add_argument("--min-s-to-close", type=float, default=d.min_s_to_close,
+                    help="no new trade this close to the market's end (seconds)")
     ap.add_argument("--hedge-slip", type=float, default=d.hedge_slip,
                     help="how much over plan the Polymarket leg may pay to match the Limitless fill")
     ap.add_argument("--dry-cash", type=float, default=50.0, help="dry run: simulated dollars per venue")
     ap.add_argument("--clear-halt", action="store_true", help="clear a halt after checking positions by hand")
     a = ap.parse_args(argv)
     lim = replace(d, max_trade_usd=a.max_trade, max_open=a.max_open, max_daily_loss=a.max_daily_loss,
-                  min_edge=a.min_edge, min_profit=a.min_profit, hedge_slip=a.hedge_slip)
+                  min_edge=a.min_edge, min_profit=a.min_profit, hedge_slip=a.hedge_slip,
+                  min_s_to_close=a.min_s_to_close)
     if a.live:
         from kbt.xvenue.live.creds import load_trade_credentials
         from kbt.xvenue.live.venues import LimitlessVenue, PolymarketVenue
