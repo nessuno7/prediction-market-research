@@ -5,10 +5,11 @@
 
 How it trades: the stream keeps both venues' books. When buying YES on one venue and NO on the other costs
 less than $1 per share after fees, the bot plans a trade on the current books (capped at --max-trade dollars,
-walking only levels that clear --min-edge). It buys on Limitless first (a fill-and-kill order at the deepest
-planned price; Limitless holds taker orders 250-500 ms before matching), then on Polymarket exactly the shares
-Limitless filled (fill-and-kill, paying up to --hedge-slip over plan). Shares left unmatched are sold back,
-trying at 3, 6 and 10 cents under their fill price; what still doesn't sell is held to resolution. One trade per opportunity episode.
+walking only levels that clear --min-edge). It buys on Limitless (a fill-and-kill order at the deepest
+planned price; Limitless holds taker orders 250-500 ms before matching) and on Polymarket (fill-and-kill at the
+planned prices) at the same time; with --limitless-first it waits for the Limitless fill and then buys exactly
+that on Polymarket (paying up to --hedge-slip over plan). Shares left unmatched are sold back, trying at 3, 6
+and 10 cents under their fill price; what still doesn't sell is held to resolution. One trade per opportunity episode.
 
 Limits: --max-trade (default $10 for both legs together), --max-open (2 trades not yet settled), and a daily
 loss stop (--max-daily-loss $15, realized: unwinds and settled trades). Settlement P&L comes from each venue's
@@ -64,7 +65,8 @@ class Limits:
     min_s_to_close: float = 30.0      # hedges near the close rarely work (paper: 6-8% within a minute)
     max_book_age_ms: int = 3000
     fee_reserve: float = 0.06         # cash kept aside for fees, as a fraction of a leg's cost
-    hedge_slip: float = 0.03          # the Polymarket leg may pay this much over plan to match Limitless's fill
+    together: bool = True             # send both legs at once (else Limitless first, then Polymarket for its fill)
+    hedge_slip: float = 0.03          # Limitless-first only: Polymarket may pay this much over plan to match
     unwind_slips: tuple = (0.03, 0.06, 0.10)   # sell-back tries, each down to this much under the fill price
     claim_every_s: float = 300.0      # how often to claim resolved winnings (and right after a settlement)
     series: tuple = SERIES
@@ -338,10 +340,37 @@ class Bot:
             got += u.usd - u.fee
         return sold, got, f"{status} ({tries} {'try' if tries == 1 else 'tries'})", err, False
 
+    async def _limitless_then_polymarket(self, c, row, lt, pt, lm, ll, pm, pl):
+        """Limitless first, then Polymarket for exactly the shares Limitless filled. Returns (fl, fp), or
+        (None, None) after halting on an unknown fill."""
+        fl = await self.v[lm.venue].buy(ll)
+        self._record(row, lt, lm, fl)
+        if fl.unknown:
+            row["result"] = "unknown_fill"
+            self.halt(f"trade {c['id']}: Limitless fill unknown ({fl.error or fl.status})")
+            return None, None
+        want = round(fl.shares, 6)
+        fp = Fill(pm.venue, "BUY", pl.token, status="not_sent")
+        if want >= 0.01:
+            cap = min(0.99, _floor_tick(pl.max_price + self.lim.hedge_slip + 1e-9, TICK[pm.venue]))
+            usd = hedge_usd(self._asks(pm, pt), want, cap) + 0.01
+            if want < MIN_SHARES[pm.venue] or usd < MIN_USD[pm.venue] + 0.01:
+                fp.status = "below_min_size"
+            else:
+                fp = await self.v[pm.venue].buy(Leg(pm.venue, pl.token, want, cap, usd, pl.slug, "FAK"))
+        self._record(row, pt, pm, fp)
+        if fp.timing:
+            self.log(f"[{self.mode}] {c['id']} Polymarket hedge: {fp.status} {fp.shares:g} sh "
+                     f"({fp.timing}); Limitless took {fl.done_ms - fl.sent_ms} ms")
+        if fp.unknown:
+            row["result"] = "unknown_fill"
+            self.halt(f"trade {c['id']}: Polymarket hedge fill unknown ({fp.error or fp.status})")
+            return None, None
+        return fl, fp
+
     async def execute(self, c):
-        """Limitless first (it holds taker orders 250-500 ms, so its fill is the uncertain one), then Polymarket
-        for exactly the shares Limitless filled, filling what it can at up to hedge_slip over plan. Whatever is
-        left unmatched is sold back."""
+        """Buy both legs (at once by default, or Limitless first: see Limits.together); whatever is left
+        unmatched is sold back."""
         my, mn, p = c["my"], c["mn"], c["plan"]
         ly, ln = c["legs"]
         row = {"recv_ms": c["recv_ms"], "decided_ms": c["decided_ms"], "mode": self.mode, "trade_id": c["id"],
@@ -355,29 +384,26 @@ class Bot:
         pt = "no" if lt == "yes" else "yes"
         (lm, ll), (pm, pl) = side[lt], side[pt]
         try:
-            fl = await self.v[lm.venue].buy(ll)
-            self._record(row, lt, lm, fl)
-            if fl.unknown:
-                row["result"] = "unknown_fill"
-                self.halt(f"trade {c['id']}: Limitless fill unknown ({fl.error or fl.status})")
-                return
-            want = round(fl.shares, 6)
-            fp = Fill(pm.venue, "BUY", pl.token, status="not_sent")
-            if want >= 0.01:
-                cap = min(0.99, _floor_tick(pl.max_price + self.lim.hedge_slip + 1e-9, TICK[pm.venue]))
-                usd = hedge_usd(self._asks(pm, pt), want, cap) + 0.01
-                if want < MIN_SHARES[pm.venue] or usd < MIN_USD[pm.venue] + 0.01:
-                    fp.status = "below_min_size"
-                else:
-                    fp = await self.v[pm.venue].buy(Leg(pm.venue, pl.token, want, cap, usd, pl.slug, "FAK"))
-            self._record(row, pt, pm, fp)
-            if fp.timing:
-                self.log(f"[{self.mode}] {c['id']} Polymarket hedge: {fp.status} {fp.shares:g} sh "
-                         f"({fp.timing}); Limitless took {fl.done_ms - fl.sent_ms} ms")
-            if fp.unknown:
-                row["result"] = "unknown_fill"
-                self.halt(f"trade {c['id']}: Polymarket hedge fill unknown ({fp.error or fp.status})")
-                return
+            if self.lim.together:
+                # both at once: Polymarket (fill what it can, at plan prices) lands in ~0.4 s while the gap is
+                # most likely still there; Limitless fills after its hold or not. A Polymarket surplus is then
+                # sold back on its liquid book.
+                pleg = Leg(pm.venue, pl.token, pl.shares, pl.max_price, pl.usd, pl.slug, "FAK")
+                fl, fp = await asyncio.gather(self.v[lm.venue].buy(ll), self.v[pm.venue].buy(pleg))
+                self._record(row, lt, lm, fl)
+                self._record(row, pt, pm, fp)
+                if fp.timing:
+                    self.log(f"[{self.mode}] {c['id']} Polymarket: {fp.status} {fp.shares:g} sh ({fp.timing}); "
+                             f"Limitless: {fl.status} {fl.shares:g} sh in {fl.done_ms - fl.sent_ms} ms")
+                if fl.unknown or fp.unknown:
+                    row["result"] = "unknown_fill"
+                    self.halt(f"trade {c['id']}: fill unknown (Limitless: {fl.error or fl.status}; "
+                              f"Polymarket: {fp.error or fp.status})")
+                    return
+            else:
+                fl, fp = await self._limitless_then_polymarket(c, row, lt, pt, lm, ll, pm, pl)
+                if fl is None:
+                    return
             fy, fn = (fl, fp) if lt == "yes" else (fp, fl)
             held = {"yes": fy.shares, "no": fn.shares}
             cost = fy.usd + fy.fee + fn.usd + fn.fee
@@ -567,13 +593,15 @@ def main(argv=None):
     ap.add_argument("--min-profit", type=float, default=d.min_profit)
     ap.add_argument("--min-s-to-close", type=float, default=d.min_s_to_close,
                     help="no new trade this close to the market's end (seconds)")
+    ap.add_argument("--limitless-first", action="store_true",
+                    help="buy on Limitless first, then Polymarket for its fill (default: both at once)")
     ap.add_argument("--hedge-slip", type=float, default=d.hedge_slip,
                     help="how much over plan the Polymarket leg may pay to match the Limitless fill")
     ap.add_argument("--dry-cash", type=float, default=50.0, help="dry run: simulated dollars per venue")
     ap.add_argument("--clear-halt", action="store_true", help="clear a halt after checking positions by hand")
     a = ap.parse_args(argv)
     lim = replace(d, max_trade_usd=a.max_trade, max_open=a.max_open, max_daily_loss=a.max_daily_loss,
-                  min_edge=a.min_edge, min_profit=a.min_profit, hedge_slip=a.hedge_slip,
+                  min_edge=a.min_edge, min_profit=a.min_profit, hedge_slip=a.hedge_slip, together=not a.limitless_first,
                   min_s_to_close=a.min_s_to_close)
     if a.live:
         from kbt.xvenue.live.creds import load_trade_credentials
