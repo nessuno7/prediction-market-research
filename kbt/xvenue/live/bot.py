@@ -37,6 +37,7 @@ from kbt.xvenue.http import cfg
 
 SERIES = ("btc-5min-price", "btc-15min-price")
 MIN_SHARES = {"polymarket": 5.0, "limitless": 0.01}      # smallest order each venue takes (Polymarket orderMinSize)
+MIN_USD = {"polymarket": 1.0, "limitless": 0.0}          # Polymarket refuses marketable buys under $1
 TICK = {"polymarket": 0.01, "limitless": 0.001}
 
 ATTEMPT_COLS = ["recv_ms", "decided_ms", "done_ms", "mode", "trade_id", "series", "group_key", "close_ms",
@@ -256,6 +257,8 @@ class Bot:
             return None, "no_plan"
         if p.shares < max(MIN_SHARES[my.venue], MIN_SHARES[mn.venue]):
             return None, "too_small"
+        if p.yes_usd < MIN_USD[my.venue] + 0.01 or p.no_usd < MIN_USD[mn.venue] + 0.01:
+            return None, "too_small_usd"
         if p.profit < self.lim.min_profit:
             return None, "low_profit"
         for v, usd in ((my.venue, p.yes_usd), (mn.venue, p.no_usd)):

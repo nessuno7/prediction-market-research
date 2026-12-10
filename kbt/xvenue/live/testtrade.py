@@ -14,7 +14,9 @@ import asyncio
 import time
 
 from kbt.xvenue import limitless, polymarket
-from kbt.xvenue.live.bot import MIN_SHARES, TICK, _floor_tick
+import math
+
+from kbt.xvenue.live.bot import MIN_SHARES, MIN_USD, TICK, _floor_tick
 from kbt.xvenue.live.check import geoblock
 from kbt.xvenue.live.creds import load_trade_credentials
 from kbt.xvenue.live.venues import LimitlessVenue, Leg, PolymarketVenue
@@ -64,19 +66,30 @@ async def run(a, out=print):
             mode = (await v.profile()).get("tradeWalletOption")
             if mode != "eoa":
                 raise SystemExit(f"Limitless trading mode is {mode!r}: run python -m kbt.xvenue.live.check --set-eoa")
-        shares = max(a.shares, MIN_SHARES[a.venue])
+        base = max(a.shares, MIN_SHARES[a.venue])
+
+        def size(limit):
+            """Shares to buy at `limit`: at least --shares and the venue's minimum, and worth at least its
+            minimum dollar amount (Polymarket: $1)."""
+            need = MIN_USD[a.venue] + 0.01
+            return base if base * limit >= need else math.ceil(need / limit * 100) / 100
+
         deadline = time.time() + a.wait
+        shares = base
         while True:
             m = current_market(a.venue)
             c = cheapest(a.venue, m) if m else None
-            if c and shares * min(0.99, c[1] + a.buy_room) <= a.max_usd:
-                break
+            if c:
+                shares = size(min(0.99, c[1] + a.buy_room))
+                if shares * min(0.99, c[1] + a.buy_room) <= a.max_usd:
+                    break
             if time.time() > deadline:
                 raise SystemExit(f"no outcome cheap enough in {a.wait:g} s ({shares:g} shares must cost <= "
                                  f"${a.max_usd:g}; best ask {c[1] if c else None})")
             await asyncio.sleep(3)
         i, ask, bid = c
         limit = round(min(0.99, ask + a.buy_room), 3)
+        shares = size(limit)
         out(f"{a.venue} {m.slug}: buy {shares:g} shares of {m.outcomes[i] if m.outcomes else i} at <= {limit} "
             f"(best ask {ask}; at most ${shares * limit:.2f}), then sell them back at >= "
             f"{max(TICK[a.venue], _floor_tick(ask - a.sell_slip, TICK[a.venue])):.3f}. Cash now ${await v.cash():.2f}")
@@ -99,7 +112,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--venue", choices=["polymarket", "limitless"], required=True)
     ap.add_argument("--shares", type=float, default=5.0)
-    ap.add_argument("--max-usd", type=float, default=0.50, help="most the buy may cost")
+    ap.add_argument("--max-usd", type=float, default=1.20,
+                    help="most the buy may cost (Polymarket needs at least $1)")
     ap.add_argument("--sell-slip", type=float, default=0.05)
     ap.add_argument("--buy-room", type=float, default=0.0,
                     help="pay up to this much above the best ask (helps the order fill after Limitless's delay)")
