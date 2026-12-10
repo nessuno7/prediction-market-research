@@ -178,7 +178,7 @@ def test_limitless_first_then_polymarket_hedges_its_fill(tmp_path):
     assert ORDER == [("limitless", "BUY"), ("polymarket", "BUY")]
     (h,) = v["polymarket"].buys
     assert h.shares == pytest.approx(8.0) and h.order_type == "FAK"         # exactly what Limitless filled
-    assert h.max_price == pytest.approx(0.47)                              # plan 0.44 + 0.03 hedge slip
+    assert str(h.max_price) == "0.47"                                      # plan 0.44 + 0.03, exactly 2 decimals
     assert h.usd == pytest.approx(8 * 0.44 + 0.01)                         # book shows 30 at 0.44
     (r,) = read(tmp_path / "dry", "attempts")
     assert r["result"] == "hedged" and float(r["held_yes"]) == float(r["held_no"]) == 8
@@ -245,6 +245,15 @@ def test_extra_below_venue_minimum_is_held_not_sold(tmp_path):
     assert v["polymarket"].sells == []                            # 3 extra shares < Polymarket's 5-share minimum
     (r,) = read(tmp_path / "dry", "attempts")
     assert r["unwind_status"] == "below_min_size_held" and float(r["held_no"]) == 13
+
+
+def test_price_caps_are_clean_decimals():
+    # 0.38 + 0.03 once came out as 0.41000000000000003 and Polymarket refused the order (2026-12-09)
+    for plan in [x / 100 for x in range(1, 97)]:
+        for slip in (0.01, 0.02, 0.03, 0.05, 0.1):
+            cap = botmod._floor_tick(plan + slip + 1e-9, 0.01)
+            assert len(str(cap).split(".")[1]) <= 2 and abs(cap - (plan + slip)) < 1e-6
+    assert str(botmod._floor_tick(0.50 - 0.03, 0.001)) == "0.47"
 
 
 def test_hedge_usd_walks_book_within_cap():

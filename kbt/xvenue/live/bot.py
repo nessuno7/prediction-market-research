@@ -162,7 +162,8 @@ def hedge_usd(asks, shares, cap):
 
 
 def _floor_tick(x, tick):
-    return math.floor(x / tick + 1e-9) * tick
+    """x floored to the tick, as a clean decimal (0.41, not 0.41000000000000003: venues refuse extra digits)."""
+    return round(math.floor(x / tick + 1e-9) * tick, 6)
 
 
 class Bot:

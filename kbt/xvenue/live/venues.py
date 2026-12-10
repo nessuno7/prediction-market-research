@@ -123,7 +123,7 @@ class PolymarketVenue:
         sent = now_ms()
         try:
             r = await self.c.place_market_order(token_id=leg.token, side="BUY", amount=str(_cents_down(leg.usd)),
-                                                max_price=str(leg.max_price), order_type=leg.order_type)
+                                                max_price=str(round(leg.max_price, 2)), order_type=leg.order_type)
         except Exception as e:
             return self._error("BUY", leg.token, e, sent)
         f = self._fill("BUY", leg.token, r, sent)
@@ -148,7 +148,7 @@ class PolymarketVenue:
             try:
                 r = await self.c.place_market_order(token_id=token, side="SELL",
                                                     shares=str(int(shares * 100) / 100),
-                                                    min_price=str(min_price), order_type="FAK")
+                                                    min_price=str(round(min_price, 2)), order_type="FAK")
             except Exception as e:
                 f = self._error("SELL", token, e, sent)
             else:
