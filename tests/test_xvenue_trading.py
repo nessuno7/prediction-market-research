@@ -397,3 +397,28 @@ def test_limitless_buy_spends_the_planned_cost():
     asyncio.run(v.buy(Leg("limitless", "T", 10, 0.52, 5.08, "slug")))
     (shares, price), = sent
     assert price == 0.52 and shares * price <= 5.08 + 1e-9 and shares == pytest.approx(9.769, abs=1e-3)
+
+
+def test_dashboard_summary_and_partial_log(tmp_path):
+    from kbt.xvenue.live import dashboard
+    from kbt.xvenue.stream import Sink
+    root = tmp_path / "live"
+    a = Sink(root, "attempts", botmod.ATTEMPT_COLS)
+    s = Sink(root, "settled", botmod.SETTLE_COLS)
+    t = now_ms()
+    for i, res in enumerate(("hedged", "no_fill", "hedged")):
+        a.add({"recv_ms": t + i, "decided_ms": t + i, "done_ms": t + i, "trade_id": f"x{i}", "result": res,
+               "held_yes": 5, "held_no": 5, "cost": 4.8, "yes_shares": 5, "yes_usd": 2.5, "no_shares": 5, "no_usd": 2.2})
+    a.flush()
+    s.add({"recv_ms": t + 10, "trade_id": "x0", "pnl": 0.2})
+    s.flush()
+    (root / "state.json").write_text(json.dumps({"day": "d", "realized_today": 0.2, "halted": None,
+                                                 "open": [{"id": "x2"}]}))
+    path = next(root.glob("*/attempts.csv.gz"))
+    path.write_bytes(path.read_bytes() + b"\x1f\x8b\x08\x00garbage")   # a member the bot is still writing
+    out = dashboard.summarize(root)
+    assert out["attempts"] == 3 and out["settled"] == 1 and out["realized"] == pytest.approx(0.2)
+    assert out["counts"] == {"hedged": 2, "no_fill": 1} and out["open"] == 1
+    assert out["locked_open"] == pytest.approx(0.2)                    # x2: 5 shares paid out for $4.80
+    by = {x["id"]: x for x in out["trades"]}
+    assert (by["x0"]["state"], by["x2"]["state"], by["x1"]["state"]) == ("settled", "open", "closed")
