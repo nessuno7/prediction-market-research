@@ -316,3 +316,39 @@ def test_polymarket_refusal_is_not_unknown():
     assert f.status == "rejected" and not f.unknown
     f = v._error("BUY", "P1", ConnectionError("reset"), 0)
     assert f.unknown
+
+
+def test_polymarket_sell_waits_for_settlement_and_retries():
+    pytest.importorskip("polymarket")
+    from polymarket.errors import RequestRejectedError
+    from kbt.xvenue.live.venues import Leg
+
+    class Client:
+        def __init__(self):
+            self.calls, self.waited = [], []
+
+        async def place_market_order(self, **kw):
+            self.calls.append(kw)
+            if kw["side"] == "BUY":
+                return SimpleNamespace(ok=True, order_id="b", status="matched", making_amount=1.01,
+                                       taking_amount=6.3125)
+            if len([c for c in self.calls if c["side"] == "SELL"]) == 1:      # first sell: not settled yet
+                raise RequestRejectedError("not enough balance / allowance: the balance is not enough", status=400)
+            return SimpleNamespace(ok=True, order_id="s", status="matched", making_amount=6.31, taking_amount=0.95)
+
+        async def wait_for_order_fill_settlement(self, order, timeout_s=30):
+            self.waited.append(order.order_id)
+            return ("0xtx",)
+
+    v = PolymarketVenue(None)
+    v.c = Client()
+    v.SELL_RETRY_S = 5
+
+    async def go():
+        b = await v.buy(Leg("polymarket", "T", 6.3, 0.17, 1.01))
+        s = await v.sell("T", b.shares, 0.11)
+        return b, s
+    b, s = asyncio.run(go())
+    assert v.c.waited == ["b"] and b.shares == 6.3125
+    assert (s.status, s.shares, s.usd) == ("matched", 6.31, 0.95)
+    assert [c["side"] for c in v.c.calls] == ["BUY", "SELL", "SELL"]

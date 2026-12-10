@@ -78,9 +78,13 @@ def _cents_down(x):
 class PolymarketVenue:
     name = "polymarket"
 
+    SETTLE_WAIT_S = 20.0          # how long a sell waits for an earlier buy of the same token to settle on-chain
+    SELL_RETRY_S = 8.0            # then how long it retries while the balance still reads short
+
     def __init__(self, creds):
         self.creds = creds
         self.c = None
+        self.pending = {}         # token -> buys matched but maybe not settled yet (AcceptedOrder)
 
     async def start(self):
         from polymarket import AsyncSecureClient
@@ -120,16 +124,36 @@ class PolymarketVenue:
                                                 max_price=str(leg.max_price), order_type="FOK")
         except Exception as e:
             return self._error("BUY", leg.token, e, sent)
-        return self._fill("BUY", leg.token, r, sent)
+        f = self._fill("BUY", leg.token, r, sent)
+        if f.shares > 0:
+            self.pending.setdefault(leg.token, []).append(r)
+        return f
+
+    async def _settled(self, token):
+        """Wait until earlier buys of `token` are on-chain: Polymarket matches at once but moves the shares a
+        few seconds later, and a sell before that is refused for lack of balance."""
+        for r in self.pending.pop(token, []):
+            try:
+                await self.c.wait_for_order_fill_settlement(r, timeout_s=self.SETTLE_WAIT_S)
+            except Exception:
+                pass              # the sell retries below still cover a slow or unreported settlement
 
     async def sell(self, token, shares, min_price, slug=None):
         sent = now_ms()
-        try:
-            r = await self.c.place_market_order(token_id=token, side="SELL", shares=str(int(shares * 100) / 100),
-                                                min_price=str(min_price), order_type="FAK")
-        except Exception as e:
-            return self._error("SELL", token, e, sent)
-        return self._fill("SELL", token, r, sent)
+        await self._settled(token)
+        end = time.time() + self.SELL_RETRY_S
+        while True:
+            try:
+                r = await self.c.place_market_order(token_id=token, side="SELL",
+                                                    shares=str(int(shares * 100) / 100),
+                                                    min_price=str(min_price), order_type="FAK")
+            except Exception as e:
+                f = self._error("SELL", token, e, sent)
+            else:
+                f = self._fill("SELL", token, r, sent)
+            if "not enough balance" not in f.error or time.time() > end:
+                return f
+            await asyncio.sleep(1.0)
 
     def _error(self, side, token, e, sent):
         """A refusal the server answered (RequestRejectedError) or a check before signing (UserInputError)
