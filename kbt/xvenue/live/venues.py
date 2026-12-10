@@ -33,6 +33,7 @@ class Leg:
     max_price: float         # worst price accepted (the deepest level the plan uses)
     usd: float               # planned pre-fee cost (shares x level prices)
     slug: Optional[str] = None
+    order_type: str = "FOK"  # Polymarket: FOK fills all or nothing, FAK fills what it can (Limitless is always FAK)
 
 
 @dataclass
@@ -122,7 +123,7 @@ class PolymarketVenue:
         sent = now_ms()
         try:
             r = await self.c.place_market_order(token_id=leg.token, side="BUY", amount=str(_cents_down(leg.usd)),
-                                                max_price=str(leg.max_price), order_type="FOK")
+                                                max_price=str(leg.max_price), order_type=leg.order_type)
         except Exception as e:
             return self._error("BUY", leg.token, e, sent)
         f = self._fill("BUY", leg.token, r, sent)
@@ -155,6 +156,26 @@ class PolymarketVenue:
             if "not enough balance" not in f.error or time.time() > end:
                 return f
             await asyncio.sleep(1.0)
+
+    CLAIM_WAIT_S = 120.0
+
+    async def claim(self, done=()):
+        """Redeem every resolved position that pays something (winning shares) into cash. Gas-free for this
+        account type. Skips condition ids in `done` (already claimed, the positions list may lag). Returns
+        [(condition id, slug, dollars, outcome or error)]."""
+        page = await self.c.list_positions(user=self.creds.pm_wallet, status="REDEEMABLE", page_size=100).first_page()
+        out = []
+        for p in page.items:
+            value = float(p.current_value or 0)
+            if value <= 0 or p.condition_id in done:
+                continue
+            try:
+                h = await self.c.redeem_positions(condition_id=p.condition_id)
+                res = await asyncio.wait_for(h.wait(), self.CLAIM_WAIT_S)
+                out.append((p.condition_id, p.slug, value, str(getattr(res, "status", res))[:80]))
+            except Exception as e:
+                out.append((p.condition_id, p.slug, value, f"error {type(e).__name__}: {e}"[:200]))
+        return out
 
     def _error(self, side, token, e, sent):
         """A refusal the server answered (RequestRejectedError) or a check before signing (UserInputError)
@@ -321,6 +342,11 @@ class LimitlessVenue:
             if ids:
                 await asyncio.sleep(0.5)
 
+    async def claim(self, done=()):
+        """Nothing to do: Limitless pays resolved positions out to the wallet on its own (seen 2026-12-09:
+        a winning BTC 15m position was paid in USDC with no claim, and the position list went empty)."""
+        return []
+
     async def sell(self, token, shares, min_price, slug=None):
         await self._settled(token)
         end = time.time() + self.SELL_RETRY_S
@@ -356,6 +382,9 @@ class DryVenue:
         t = now_ms()
         self._cash -= leg.usd
         return Fill(self.name, "BUY", leg.token, leg.shares, leg.usd, status="dry", sent_ms=t, done_ms=t)
+
+    async def claim(self, done=()):
+        return []
 
     async def sell(self, token, shares, min_price, slug=None):
         t = now_ms()

@@ -5,10 +5,10 @@
 
 How it trades: the stream keeps both venues' books. When buying YES on one venue and NO on the other costs
 less than $1 per share after fees, the bot plans a trade on the current books (capped at --max-trade dollars,
-walking only levels that clear --min-edge), then sends both buys at the same time: Polymarket a fill-or-kill
-market order with a price cap, Limitless a fill-and-kill order at the deepest planned price (Limitless holds
-taker orders 250-500 ms before matching). If the two legs fill different amounts, the extra shares are sold
-back right away (accepting up to --unwind-slip below their fill price). One trade per opportunity episode.
+walking only levels that clear --min-edge). It buys on Limitless first (a fill-and-kill order at the deepest
+planned price; Limitless holds taker orders 250-500 ms before matching), then on Polymarket exactly the shares
+Limitless filled (fill-and-kill, paying up to --hedge-slip over plan). Shares left unmatched are sold back,
+trying at 3, 6 and 10 cents under their fill price; what still doesn't sell is held to resolution. One trade per opportunity episode.
 
 Limits: --max-trade (default $10 for both legs together), --max-open (2 trades not yet settled), and a daily
 loss stop (--max-daily-loss $15, realized: unwinds and settled trades). Settlement P&L comes from each venue's
@@ -16,6 +16,9 @@ actual resolution, so a market that resolves differently on the two venues shows
 
 Any order whose outcome can't be known (an error after sending, Limitless never reporting a final state)
 halts the bot; check the positions on the websites, then restart with --clear-halt.
+
+Live mode claims resolved Polymarket winnings every 5 minutes and after each settlement (Limitless pays out
+on its own).
 
 Log: data/xvenue/live/<mode>/<UTC date>/attempts.csv.gz and settled.csv.gz; state in data/xvenue/live/<mode>/state.json.
 """
@@ -31,7 +34,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from kbt.xvenue import limitless, polymarket
-from kbt.xvenue.live.venues import DryVenue, Leg, now_ms
+from kbt.xvenue.live.venues import DryVenue, Fill, Leg, now_ms
 from kbt.xvenue.stream import Sink, Stream, scfg, unit_fee
 from kbt.xvenue.http import cfg
 
@@ -61,7 +64,9 @@ class Limits:
     min_s_to_close: float = 3.0
     max_book_age_ms: int = 3000
     fee_reserve: float = 0.06         # cash kept aside for fees, as a fraction of a leg's cost
-    unwind_slip: float = 0.10         # an unwind sells down to this much under the leg's fill price
+    hedge_slip: float = 0.03          # the Polymarket leg may pay this much over plan to match Limitless's fill
+    unwind_slips: tuple = (0.03, 0.06, 0.10)   # sell-back tries, each down to this much under the fill price
+    claim_every_s: float = 300.0      # how often to claim resolved winnings (and right after a settlement)
     series: tuple = SERIES
 
 
@@ -144,6 +149,18 @@ def winner(venue, market_id):
     return None
 
 
+def hedge_usd(asks, shares, cap):
+    """Dollars to spend to buy `shares` along `asks` [(price, size)] at prices <= cap; shares the book does not
+    show within the cap are priced at the cap, so the order can still take them if they appear."""
+    left, usd = shares, 0.0
+    for px, q in asks:
+        if px > cap + 1e-9 or left <= 1e-9:
+            break
+        take = min(q, left)
+        usd, left = usd + take * px, left - take
+    return usd + max(left, 0.0) * cap
+
+
 def _floor_tick(x, tick):
     return math.floor(x / tick + 1e-9) * tick
 
@@ -169,6 +186,9 @@ class Bot:
         self.skips = Counter()
         self.prepared = set()
         self.stream = None
+        self.claimed = set()                # condition ids already claimed this run
+        self.claim_task = None
+        self.last_claim = 0.0
 
     # --- state ---
 
@@ -280,7 +300,47 @@ class Bot:
         u = unit_fee(m.venue, f.avg_price, m.market.fee)
         return f.shares * (u or 0.0)
 
+    def _asks(self, m, side):
+        """Current asks [(price, size)] for buying `side` ("yes"/"no", group terms) on member m."""
+        top = self.stream.common_top(m) if self.stream else None
+        if top is None:
+            return []
+        return list(top[1]) if side == "yes" else [(round(1 - px, 10), q) for px, q in top[0]]
+
+    def _record(self, row, tag, m, f):
+        f.fee = self._fee(m, f)
+        row.update({f"{tag}_status": f.status, f"{tag}_shares": f.shares, f"{tag}_usd": round(f.usd, 4),
+                    f"{tag}_fee": round(f.fee, 4), f"{tag}_ms": f.done_ms - f.sent_ms, f"{tag}_error": f.error})
+        self.cash[f.venue] = self.cash.get(f.venue, 0.0) - f.usd - f.fee
+
+    async def _unwind(self, big, m, extra):
+        """Sell `extra` shares of fill `big` back, retrying at wider prices (Limits.unwind_slips). Returns
+        (shares sold, dollars received after fees, status text, error text, unknown?)."""
+        venue = self.v[big.venue]
+        tick = TICK[big.venue]
+        sold = got = 0.0
+        status, err, tries = "", "", 0
+        for slip in self.lim.unwind_slips:
+            left = round(extra - sold, 6)
+            if left < MIN_SHARES[big.venue] or left < 0.01:
+                break
+            if tries:
+                await asyncio.sleep(0.5)
+            tries += 1
+            min_px = round(max(tick, _floor_tick(big.avg_price - slip, tick)), 3)
+            u = await venue.sell(big.token, left, min_px, m.market.slug)
+            u.fee = self._fee(m, u)
+            status, err = u.status, u.error
+            if u.unknown:
+                return sold, got, f"{status} (try {tries})", err, True
+            sold += u.shares
+            got += u.usd - u.fee
+        return sold, got, f"{status} ({tries} {'try' if tries == 1 else 'tries'})", err, False
+
     async def execute(self, c):
+        """Limitless first (it holds taker orders 250-500 ms, so its fill is the uncertain one), then Polymarket
+        for exactly the shares Limitless filled, filling what it can at up to hedge_slip over plan. Whatever is
+        left unmatched is sold back."""
         my, mn, p = c["my"], c["mn"], c["plan"]
         ly, ln = c["legs"]
         row = {"recv_ms": c["recv_ms"], "decided_ms": c["decided_ms"], "mode": self.mode, "trade_id": c["id"],
@@ -289,18 +349,32 @@ class Bot:
                "plan_yes_usd": round(p.yes_usd, 4), "plan_no_usd": round(p.no_usd, 4), "plan_fee": round(p.fee, 4),
                "plan_profit": round(p.profit, 4), "plan_edge": round(p.edge, 4), "plan_yes_max": p.yes_max,
                "plan_no_max": p.no_max}
+        side = {"yes": (my, ly), "no": (mn, ln)}
+        lt = "yes" if my.venue == "limitless" else "no"
+        pt = "no" if lt == "yes" else "yes"
+        (lm, ll), (pm, pl) = side[lt], side[pt]
         try:
-            fy, fn = await asyncio.gather(self.v[my.venue].buy(ly), self.v[mn.venue].buy(ln))
-            fy.fee, fn.fee = self._fee(my, fy), self._fee(mn, fn)
-            for tag, f in (("yes", fy), ("no", fn)):
-                row.update({f"{tag}_status": f.status, f"{tag}_shares": f.shares, f"{tag}_usd": round(f.usd, 4),
-                            f"{tag}_fee": round(f.fee, 4), f"{tag}_ms": f.done_ms - f.sent_ms,
-                            f"{tag}_error": f.error})
-                self.cash[f.venue] = self.cash.get(f.venue, 0.0) - f.usd - f.fee
-            if fy.unknown or fn.unknown:
+            fl = await self.v[lm.venue].buy(ll)
+            self._record(row, lt, lm, fl)
+            if fl.unknown:
                 row["result"] = "unknown_fill"
-                self.halt(f"trade {c['id']}: fill unknown (yes: {fy.error or fy.status}; no: {fn.error or fn.status})")
+                self.halt(f"trade {c['id']}: Limitless fill unknown ({fl.error or fl.status})")
                 return
+            want = round(fl.shares, 6)
+            fp = Fill(pm.venue, "BUY", pl.token, status="not_sent")
+            if want >= 0.01:
+                cap = min(0.99, _floor_tick(pl.max_price + self.lim.hedge_slip + 1e-9, TICK[pm.venue]))
+                usd = hedge_usd(self._asks(pm, pt), want, cap) + 0.01
+                if want < MIN_SHARES[pm.venue] or usd < MIN_USD[pm.venue] + 0.01:
+                    fp.status = "below_min_size"
+                else:
+                    fp = await self.v[pm.venue].buy(Leg(pm.venue, pl.token, want, cap, usd, pl.slug, "FAK"))
+            self._record(row, pt, pm, fp)
+            if fp.unknown:
+                row["result"] = "unknown_fill"
+                self.halt(f"trade {c['id']}: Polymarket hedge fill unknown ({fp.error or fp.status})")
+                return
+            fy, fn = (fl, fp) if lt == "yes" else (fp, fl)
             held = {"yes": fy.shares, "no": fn.shares}
             cost = fy.usd + fy.fee + fn.usd + fn.fee
             matched = min(fy.shares, fn.shares)
@@ -312,18 +386,16 @@ class Bot:
                 if extra < MIN_SHARES[big.venue]:
                     row["unwind_status"] = "below_min_size_held"
                 else:
-                    min_px = max(TICK[big.venue], _floor_tick(big.avg_price - self.lim.unwind_slip, TICK[big.venue]))
-                    u = await self.v[big.venue].sell(big.token, extra, round(min_px, 3), m_big.market.slug)
-                    u.fee = self._fee(m_big, u)
-                    row.update(unwind_status=u.status, unwind_shares=u.shares, unwind_usd=round(u.usd, 4),
-                               unwind_error=u.error)
-                    if u.unknown:
+                    sold, got, st, err, unknown = await self._unwind(big, m_big, extra)
+                    row.update(unwind_status=st, unwind_shares=round(sold, 6), unwind_usd=round(got, 4),
+                               unwind_error=err)
+                    held[tag] -= sold
+                    cost -= got
+                    self.cash[big.venue] = self.cash.get(big.venue, 0.0) + got
+                    if unknown:
                         row["result"] = "unknown_unwind"
-                        self.halt(f"trade {c['id']}: unwind outcome unknown ({u.error or u.status})")
+                        self.halt(f"trade {c['id']}: sell-back outcome unknown ({err or st})")
                         return
-                    held[tag] -= u.shares
-                    cost -= u.usd - u.fee
-                    self.cash[big.venue] = self.cash.get(big.venue, 0.0) + u.usd - u.fee
             row.update(held_yes=round(held["yes"], 6), held_no=round(held["no"], 6), cost=round(cost, 6))
             if fy.shares == 0 and fn.shares == 0:
                 row["result"] = "no_fill"
@@ -348,7 +420,8 @@ class Bot:
             self.log(f"[{self.mode}] {c['id']} {c['series']} buy YES@{my.venue} NO@{mn.venue}: plan "
                      f"{p.shares:g} sh, cost ${p.cost:.2f}, profit ${p.profit:.2f} -> {row.get('result')} "
                      f"(yes {row.get('yes_shares')} {row.get('yes_status')}, no {row.get('no_shares')} "
-                     f"{row.get('no_status')})")
+                     f"{row.get('no_status')}" + (f", sold back {row.get('unwind_shares')} {row.get('unwind_status')}"
+                                                  if row.get("unwind_status") else "") + ")")
 
     # --- settling ---
 
@@ -387,6 +460,27 @@ class Bot:
 
     # --- loops ---
 
+    async def claim(self):
+        """Claim resolved winnings on every venue that needs it. Never halts trading: a failure is logged and
+        tried again next time."""
+        self.last_claim = time.time()
+        for name, v in self.v.items():
+            try:
+                res = await v.claim(self.claimed)
+            except Exception as e:
+                self.log(f"[{self.mode}] {name}: claim check failed ({type(e).__name__}: {str(e)[:120]})")
+                continue
+            for cid, slug, usd, outcome in res:
+                if not outcome.startswith("error"):
+                    self.claimed.add(cid)
+                self.log(f"[{self.mode}] {name}: claimed ${usd:.2f} from {slug}: {outcome}")
+
+    def maybe_claim(self, force=False):
+        if not self.live or (self.claim_task and not self.claim_task.done()):
+            return
+        if force or time.time() - self.last_claim >= self.lim.claim_every_s:
+            self.claim_task = asyncio.get_running_loop().create_task(self.claim())
+
     async def refresh_cash(self):
         for name, v in self.v.items():
             try:
@@ -397,7 +491,9 @@ class Bot:
     async def housekeeping(self, every_s=30):
         while True:
             await asyncio.sleep(every_s)
+            n_open = len(self.state["open"])
             await self.settle_once()
+            self.maybe_claim(force=len(self.state["open"]) < n_open)
             if self.live:
                 await self.refresh_cash()
             for m in list(self.stream.members.values()) if self.stream else []:
@@ -425,6 +521,8 @@ async def run(bot, duration_s=None, out=print, started=False):
         await bot.stream.run(duration_s)
     finally:
         hk.cancel()
+        if bot.claim_task and not bot.claim_task.done():
+            await asyncio.wait({bot.claim_task}, timeout=30)
         if bot.tasks:
             await asyncio.wait(bot.tasks, timeout=30)
         for v in bot.v.values():
@@ -460,12 +558,13 @@ def main(argv=None):
     ap.add_argument("--max-daily-loss", type=float, default=d.max_daily_loss)
     ap.add_argument("--min-edge", type=float, default=d.min_edge)
     ap.add_argument("--min-profit", type=float, default=d.min_profit)
-    ap.add_argument("--unwind-slip", type=float, default=d.unwind_slip)
+    ap.add_argument("--hedge-slip", type=float, default=d.hedge_slip,
+                    help="how much over plan the Polymarket leg may pay to match the Limitless fill")
     ap.add_argument("--dry-cash", type=float, default=50.0, help="dry run: simulated dollars per venue")
     ap.add_argument("--clear-halt", action="store_true", help="clear a halt after checking positions by hand")
     a = ap.parse_args(argv)
     lim = replace(d, max_trade_usd=a.max_trade, max_open=a.max_open, max_daily_loss=a.max_daily_loss,
-                  min_edge=a.min_edge, min_profit=a.min_profit, unwind_slip=a.unwind_slip)
+                  min_edge=a.min_edge, min_profit=a.min_profit, hedge_slip=a.hedge_slip)
     if a.live:
         from kbt.xvenue.live.creds import load_trade_credentials
         from kbt.xvenue.live.venues import LimitlessVenue, PolymarketVenue

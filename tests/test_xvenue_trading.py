@@ -43,10 +43,18 @@ def books(s, pm_bid=0.56, lim_ask=0.50, lim_size=10):
                                            "asks": [{"price": lim_ask, "size": lim_size * 1e6}]}}, t)
 
 
+ORDER = []                                                         # (venue, side) in the order sent
+
+
 class FakeVenue:
-    def __init__(self, name, buy_shares=None, sell_shares=None, unknown=False):
+    def __init__(self, name, buy_shares=None, sell_shares=None, unknown=False, sell_seq=None, claims=()):
         self.name, self.buy_shares, self.sell_shares, self.unknown = name, buy_shares, sell_shares, unknown
-        self.buys, self.sells = [], []
+        self.sell_seq = list(sell_seq or [])                       # shares each successive sell fills
+        self.buys, self.sells, self.claims, self.claim_calls = [], [], list(claims), 0
+
+    async def claim(self, done=()):
+        self.claim_calls += 1
+        return [c for c in self.claims if c[0] not in done]
 
     async def start(self):
         pass
@@ -61,13 +69,14 @@ class FakeVenue:
         return 50.0
 
     async def buy(self, leg):
+        ORDER.append((self.name, "BUY"))
         self.buys.append(leg)
         q = leg.shares if self.buy_shares is None else self.buy_shares
         return Fill(self.name, "BUY", leg.token, q, q * leg.max_price, status="ok", unknown=self.unknown)
 
     async def sell(self, token, shares, min_price, slug=None):
         self.sells.append((token, shares, min_price, slug))
-        q = shares if self.sell_shares is None else self.sell_shares
+        q = self.sell_seq.pop(0) if self.sell_seq else (shares if self.sell_shares is None else self.sell_shares)
         return Fill(self.name, "SELL", token, q, q * min_price, status="ok")
 
 
@@ -162,23 +171,105 @@ def test_resolution_mismatch_shows_as_loss(tmp_path, monkeypatch):
     assert b.state["realized_today"] == pytest.approx(-t["cost"])
 
 
-def test_unmatched_leg_is_sold_back(tmp_path):
-    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=4.0)}
-    b = trade_with(tmp_path, v)
-    (sell,) = v["polymarket"].sells                               # Polymarket filled 10, Limitless 4: sell 6
-    assert sell[0] == "P1" and sell[1] == pytest.approx(6.0)
-    assert sell[2] == pytest.approx(0.34)                         # 0.44 fill price - 0.10 unwind slip
+def test_limitless_first_then_polymarket_hedges_its_fill(tmp_path):
+    ORDER.clear()
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=8.0)}
+    trade_with(tmp_path, v)
+    assert ORDER == [("limitless", "BUY"), ("polymarket", "BUY")]
+    (h,) = v["polymarket"].buys
+    assert h.shares == pytest.approx(8.0) and h.order_type == "FAK"         # exactly what Limitless filled
+    assert h.max_price == pytest.approx(0.47)                              # plan 0.44 + 0.03 hedge slip
+    assert h.usd == pytest.approx(8 * 0.44 + 0.01)                         # book shows 30 at 0.44
     (r,) = read(tmp_path / "dry", "attempts")
-    assert r["result"] == "partial" and float(r["held_yes"]) == 4 and float(r["held_no"]) == pytest.approx(4)
+    assert r["result"] == "hedged" and float(r["held_yes"]) == float(r["held_no"]) == 8
+
+
+def test_no_limitless_fill_sends_nothing_to_polymarket(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=0.0)}
+    b = trade_with(tmp_path, v)
+    assert v["polymarket"].buys == [] and b.state["open"] == []
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["result"] == "no_fill" and r["no_status"] == "not_sent"
+
+
+def test_limitless_unknown_halts_before_polymarket(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", unknown=True)}
+    b = trade_with(tmp_path, v)
+    assert v["polymarket"].buys == [] and b.blocked() == "halted"
+
+
+def test_short_hedge_is_sold_back_on_limitless(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket", buy_shares=6.0), "limitless": FakeVenue("limitless")}
+    b = trade_with(tmp_path, v)
+    (sell,) = v["limitless"].sells                                # Limitless 10, Polymarket 6: sell 4 YES
+    assert sell[0] == "L0" and sell[1] == pytest.approx(4.0) and sell[2] == pytest.approx(0.47)   # 0.50 - 0.03
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["result"] == "partial" and float(r["held_yes"]) == float(r["held_no"]) == pytest.approx(6)
     assert len(b.state["open"]) == 1
 
 
+def test_sell_back_retries_at_wider_prices(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket", buy_shares=0.0),
+         "limitless": FakeVenue("limitless", sell_seq=[0.0, 3.0, 7.0])}
+    b = trade_with(tmp_path, v)
+    sells = v["limitless"].sells
+    assert [x[2] for x in sells] == pytest.approx([0.47, 0.44, 0.40])    # 3, 6, 10 cents under 0.50
+    assert [x[1] for x in sells] == pytest.approx([10.0, 10.0, 7.0])
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["result"] == "one_leg" and float(r["unwind_shares"]) == pytest.approx(10)
+    assert r["unwind_status"] == "ok (3 tries)" and b.state["open"] == []      # fully out: booked at once
+    (s,) = read(tmp_path / "dry", "settled")
+    gross = 3 * 0.44 + 7 * 0.40 - 10 * 0.50                     # -0.88 before Limitless's fees
+    assert float(s["pnl"]) == pytest.approx(-float(r["cost"])) and -1.5 < float(s["pnl"]) < gross
+
+
+def test_unsold_shares_are_held_after_all_tries(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket", buy_shares=0.0), "limitless": FakeVenue("limitless", sell_shares=0.0)}
+    b = trade_with(tmp_path, v)
+    assert len(v["limitless"].sells) == 3
+    (t,) = b.state["open"]
+    assert t["legs"][0][3] == pytest.approx(10)
+
+
+def test_hedge_below_polymarket_minimum_is_not_sent(tmp_path):
+    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=4.0)}
+    trade_with(tmp_path, v)
+    assert v["polymarket"].buys == []                             # 4 < Polymarket's 5-share minimum
+    (r,) = read(tmp_path / "dry", "attempts")
+    assert r["no_status"] == "below_min_size" and float(r["unwind_shares"]) == pytest.approx(4)
+
+
 def test_extra_below_venue_minimum_is_held_not_sold(tmp_path):
-    v = {"polymarket": FakeVenue("polymarket"), "limitless": FakeVenue("limitless", buy_shares=7.0)}
+    v = {"polymarket": FakeVenue("polymarket", buy_shares=13.0), "limitless": FakeVenue("limitless")}
     trade_with(tmp_path, v)
     assert v["polymarket"].sells == []                            # 3 extra shares < Polymarket's 5-share minimum
     (r,) = read(tmp_path / "dry", "attempts")
-    assert r["unwind_status"] == "below_min_size_held" and float(r["held_no"]) == 10
+    assert r["unwind_status"] == "below_min_size_held" and float(r["held_no"]) == 13
+
+
+def test_hedge_usd_walks_book_within_cap():
+    assert botmod.hedge_usd([(0.40, 3), (0.42, 3), (0.50, 10)], 8, 0.45) == pytest.approx(3 * .40 + 3 * .42 + 2 * .45)
+    assert botmod.hedge_usd([], 5, 0.47) == pytest.approx(5 * 0.47)
+
+
+def test_claims_live_only_once_per_market_and_failures_retry(tmp_path):
+    pm = FakeVenue("polymarket", claims=[("0xa", "m-a", 25.33, "CONFIRMED"), ("0xb", "m-b", 4.0, "error Timeout")])
+    v = {"polymarket": pm, "limitless": FakeVenue("limitless")}
+    logs = []
+    b = botmod.Bot(v, live=True, root=tmp_path, log=logs.append)
+
+    async def go():
+        b.maybe_claim(force=True)
+        await b.claim_task
+        b.maybe_claim()                                           # within claim_every_s: no new pass
+        assert b.claim_task.done()
+        await b.claim()
+    asyncio.run(go())
+    assert b.claimed == {"0xa"} and pm.claim_calls == 2
+    assert sum("claimed $25.33" in x for x in logs) == 1 and sum("m-b" in x for x in logs) == 2
+    d = botmod.Bot(v, live=False, root=tmp_path / "d", log=QUIET)
+    asyncio.run(asyncio.sleep(0)) or d.maybe_claim(force=True)
+    assert d.claim_task is None                                   # dry run never claims
 
 
 def test_unknown_fill_halts_and_blocks_new_trades(tmp_path):
