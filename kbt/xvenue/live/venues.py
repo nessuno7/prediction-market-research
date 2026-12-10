@@ -11,6 +11,7 @@ run without them. A Fill whose outcome is unknown (exception after sending, stat
 unknown=True: the bot then halts instead of guessing.
 """
 import asyncio
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -292,7 +293,11 @@ class LimitlessVenue:
     ONCHAIN = ("MINED", "CONFIRMED", "FAILED")
 
     async def buy(self, leg):
-        f = await self._order("BUY", leg.token, leg.shares, leg.max_price, leg.slug)
+        # A Limitless buy spends price x size and returns as many shares as that buys (more when the book is
+        # cheaper than the limit). Size it so the spend is the planned cost: on the book the plan saw, that
+        # buys leg.shares; the limit price still caps every share.
+        size = math.floor(leg.usd / leg.max_price * 1000) / 1000 if leg.max_price else leg.shares
+        f = await self._order("BUY", leg.token, min(size, leg.shares), leg.max_price, leg.slug)
         if f.shares > 0 and f.order_id:
             self.pending.setdefault(leg.token, []).append(f.order_id)
         return f

@@ -382,3 +382,18 @@ def test_limitless_sell_waits_until_buy_is_mined_and_retries():
         return await v.sell("T", b.shares, 0.02, "slug")
     s = asyncio.run(go())
     assert len(polls) == 2 and calls == ["BUY", "SELL", "SELL"] and s.shares == 9.888 and v.pending == {}
+
+
+def test_limitless_buy_spends_the_planned_cost():
+    from kbt.xvenue.live.venues import Leg
+    v = LimitlessVenue(None)
+    sent = []
+
+    async def order(side, token, shares, price, slug):
+        sent.append((shares, price))
+        return Fill("limitless", side, token, status="UNMATCHED")
+    v._order = order
+    # plan: 10 shares across 0.50 x 6 and 0.52 x 4 = $5.08; the limit is the deeper level 0.52
+    asyncio.run(v.buy(Leg("limitless", "T", 10, 0.52, 5.08, "slug")))
+    (shares, price), = sent
+    assert price == 0.52 and shares * price <= 5.08 + 1e-9 and shares == pytest.approx(9.769, abs=1e-3)
