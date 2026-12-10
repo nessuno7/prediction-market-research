@@ -220,6 +220,7 @@ class LimitlessVenue:
         ex = r.execution
         if ex is not None and ex.settlement_status == "DELAYED":
             ex = await self._final(f.order_id, ex.eligible_at)
+            f.raw = f"after the taker delay: {ex}"[:500]
             if ex is None:
                 f.done_ms, f.unknown, f.status = now_ms(), True, "DELAYED"
                 f.error = "no final state after the taker delay"

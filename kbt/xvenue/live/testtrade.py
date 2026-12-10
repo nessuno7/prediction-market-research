@@ -69,19 +69,20 @@ async def run(a, out=print):
         while True:
             m = current_market(a.venue)
             c = cheapest(a.venue, m) if m else None
-            if c and shares * c[1] <= a.max_usd:
+            if c and shares * min(0.99, c[1] + a.buy_room) <= a.max_usd:
                 break
             if time.time() > deadline:
                 raise SystemExit(f"no outcome cheap enough in {a.wait:g} s ({shares:g} shares must cost <= "
                                  f"${a.max_usd:g}; best ask {c[1] if c else None})")
             await asyncio.sleep(3)
         i, ask, bid = c
-        out(f"{a.venue} {m.slug}: buy {shares:g} shares of {m.outcomes[i] if m.outcomes else i} at <= {ask} "
-            f"(about ${shares * ask:.2f}), then sell them back at >= "
+        limit = round(min(0.99, ask + a.buy_room), 3)
+        out(f"{a.venue} {m.slug}: buy {shares:g} shares of {m.outcomes[i] if m.outcomes else i} at <= {limit} "
+            f"(best ask {ask}; at most ${shares * limit:.2f}), then sell them back at >= "
             f"{max(TICK[a.venue], _floor_tick(ask - a.sell_slip, TICK[a.venue])):.3f}. Cash now ${await v.cash():.2f}")
         if not a.yes and input("Type YES to place this real order: ").strip() != "YES":
             raise SystemExit("cancelled")
-        buy = await v.buy(Leg(a.venue, m.token_ids[i], shares, ask, shares * ask, m.slug))
+        buy = await v.buy(Leg(a.venue, m.token_ids[i], shares, limit, shares * limit, m.slug))
         show("BUY ", buy, out)
         if buy.unknown or buy.shares <= 0:
             return
@@ -100,6 +101,8 @@ def main(argv=None):
     ap.add_argument("--shares", type=float, default=5.0)
     ap.add_argument("--max-usd", type=float, default=0.50, help="most the buy may cost")
     ap.add_argument("--sell-slip", type=float, default=0.05)
+    ap.add_argument("--buy-room", type=float, default=0.0,
+                    help="pay up to this much above the best ask (helps the order fill after Limitless's delay)")
     ap.add_argument("--wait", type=float, default=600, help="seconds to wait for a cheap enough outcome")
     ap.add_argument("--yes", action="store_true", help="skip typing YES")
     asyncio.run(run(ap.parse_args(argv)))
