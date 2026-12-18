@@ -207,6 +207,8 @@ def main(argv=None):
     ap.add_argument("--size", type=float, default=25.0, help="our resting bid's size in shares")
     ap.add_argument("--hours", type=float, default=8.0,
                     help="light mode: replay only the last N hours of the recording (0 = all)")
+    ap.add_argument("--margins", default="0,0.01,0.02,0.03",
+                    help="comma-separated: how far under break-even the bid rests (dollars per share)")
     a = ap.parse_args(argv)
     pairs = btc_pairs()
     since = None
@@ -225,7 +227,7 @@ def main(argv=None):
     pmb, lmb = split(pm_df[pm_df.market_id.isin(set(pairs.pm_market))]), split(lm_df[lm_df.market_id.isin(set(pairs.slug))])
     del pm_df, lm_df
     rows = []
-    for margin in (0.0, 0.01, 0.02, 0.03):
+    for margin in [float(x) for x in a.margins.split(",")]:
         for lag in (0.3, 0.5, 1.0):
             f = replay(tr, pairs, pmb, lmb, margin=margin, hedge_lag=lag, size=a.size)
             n = len(f)
