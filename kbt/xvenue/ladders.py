@@ -33,7 +33,7 @@ from kbt.xvenue.stream import Sink, unit_fee
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
 ROOT = Path(__file__).resolve().parents[2] / "data" / "xvenue" / "ladders"
-HIT_COLS = ["ts_ms", "date_key", "family", "legs", "payout", "edge", "shares", "cost", "profit", "exact_risk",
+HIT_COLS = ["recv_ms", "date_key", "family", "legs", "payout", "edge", "shares", "cost", "profit", "exact_risk",
             "book_age_ms"]
 INF = math.inf
 
@@ -199,7 +199,7 @@ def scan(markets, books, now_ms):
             if first is None or first <= 0 or sets <= 0:
                 continue
             age = max(now_ms - books[mk["yes"]][2] for mk, _ in legs)
-            hits.append({"ts_ms": now_ms, "date_key": key, "family": fam,
+            hits.append({"recv_ms": now_ms, "date_key": key, "family": fam,
                          "legs": " + ".join(f"{'Yes' if y else 'No'} {mk['kind']} {mk['label']}" for mk, y in legs),
                          "payout": open_min, "edge": round(first, 5), "shares": round(sets, 2),
                          "cost": round(cost, 4), "profit": round(sets * open_min - cost, 4),
@@ -248,17 +248,17 @@ def report():
     if not fs:
         print("nothing logged yet")
         return
-    h = pd.concat(pd.read_csv(f) for f in fs).sort_values("ts_ms")
+    h = pd.concat(pd.read_csv(f) for f in fs).sort_values("recv_ms")
     # an episode: the same leg set hit in consecutive polls (gap < 15 s)
-    h["new"] = h.groupby("legs").ts_ms.diff().fillna(1e9) > 15_000
+    h["new"] = h.groupby("legs").recv_ms.diff().fillna(1e9) > 15_000
     h["ep"] = h.groupby("legs").new.cumsum()
     ep = h.groupby(["legs", "ep"]).agg(family=("family", "first"), date=("date_key", "first"),
-                                        start=("ts_ms", "min"), end=("ts_ms", "max"), polls=("ts_ms", "size"),
+                                        start=("recv_ms", "min"), end=("recv_ms", "max"), polls=("recv_ms", "size"),
                                         best_profit=("profit", "max"), first_profit=("profit", "first"),
                                         shares=("shares", "first"), edge=("edge", "first"),
                                         exact_risk=("exact_risk", "max")).reset_index()
     ep["lasted_s"] = (ep.end - ep.start) / 1000
-    hours = (h.ts_ms.max() - h.ts_ms.min()) / 3.6e6
+    hours = (h.recv_ms.max() - h.recv_ms.min()) / 3.6e6
     print(f"{len(h)} hit rows, {len(ep)} episodes over {hours:.1f} h")
     print(ep.groupby("family").agg(episodes=("polls", "size"), first_profit=("first_profit", "sum"),
                                    median_lasted_s=("lasted_s", "median"), exact_risk=("exact_risk", "sum"))
